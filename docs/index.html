@@ -6,46 +6,27 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self';base-uri 'none';object-src 'none';form-action 'none'"
+      content="default-src 'self';connect-src 'none';base-uri 'none';object-src 'none';form-action 'none'"
     />
-    <title>Kepler · JEE practice</title>
+    <title>Lakshya · JEE practice demo</title>
     <link rel="icon" href="./logo.svg" />
     <link rel="stylesheet" href="./hub.css" />
     <script type="module" src="./hub.js"></script>
   </head>
   <body>
     <header>
-      <img width="38" src="./logo.svg" alt="" /> Kepler <small>JEE</small>
+      <img width="38" src="./logo.svg" alt="" /> Lakshya <small>JEE</small>
     </header>
     <main>
       <section>
         <span class="label">JEE MAIN &amp; ADVANCED</span>
         <h1>Make every<br />attempt <em>count.</em></h1>
         <p>
-          Open your private test papers, review mistakes and track your progress
-          across subjects.
+          Set your pace for a timed practice session. Explore a fictional
+          learner’s results to see how subject trends work.
         </p>
-        <a class="launch" id="launch" href="#workspace"
-          >Open private workspace →</a
-        >
-        <details id="workspace">
-          <summary>Connect a private workspace</summary>
-          <form id="connect">
-            <label
-              >Private Cloud preview URL<input
-                required
-                type="url"
-                id="address"
-                autocomplete="off"
-                placeholder="https://…preview.chatgpt.site/"
-            /></label>
-            <button>Connect</button>
-          </form>
-          <p>
-            Use the personal preview link from your chat. Passwords and API keys
-            belong only on the private site.
-          </p>
-        </details>
+        <a class="launch" href="#demo">Explore sample analytics ↓</a>
+        <p class="publicNote">Public demo · Fictional scores only</p>
         <canvas
           aria-label="Animated solar system with a curved gravitational field"
         ></canvas>
@@ -93,6 +74,38 @@
         </form>
       </section>
     </main>
+    <section class="sample" id="demo">
+      <div class="sampleHead">
+        <div>
+          <span class="label">Fictional learner · Tara</span>
+          <h2>Sample results</h2>
+        </div>
+        <div class="switch" role="group" aria-label="Sample exam">
+          <button data-exam="Main" aria-pressed="true">JEE Main</button>
+          <button data-exam="Advanced" aria-pressed="false">
+            JEE Advanced
+          </button>
+        </div>
+      </div>
+      <div class="chartWrap">
+        <div>
+          <div id="trends"></div>
+          <p class="legend">
+            <span>Physics</span><span>Chemistry</span><span>Mathematics</span>
+          </p>
+        </div>
+        <div class="result">
+          <label
+            >Sample paper<select id="paper" aria-label="Sample paper"></select
+          ></label>
+          <div id="split" aria-live="polite"></div>
+        </div>
+      </div>
+      <p class="demoNote">
+        This sandbox uses made-up results. The private question bank, login and
+        Gemini settings are separate.
+      </p>
+    </section>
     <footer>
       Independent practice tool · Developer
       <a href="https://github.com/aeris722" rel="noreferrer">@aeris722</a>

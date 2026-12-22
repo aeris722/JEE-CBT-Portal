@@ -126,6 +126,108 @@ canvas {
   z-index: -1;
   pointer-events: none;
 }
+.publicNote {
+  font-size: 13px;
+  color: #b7bce3;
+}
+.sample {
+  width: min(1160px, 90%);
+  margin: 55px auto;
+  padding: clamp(18px, 3vw, 42px);
+  border: 1px solid #ffffff28;
+  background: #171a40;
+  border-radius: 24px;
+}
+.sampleHead,
+.chartWrap,
+.legend,
+#split div,
+.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.chartWrap {
+  margin-top: 22px;
+  align-items: stretch;
+  gap: 24px;
+}
+.chartWrap > div:first-child {
+  flex: 2 1 440px;
+  min-width: 0;
+}
+.result {
+  flex: 1 1 230px;
+  padding: 20px;
+  background: #fff1;
+  border-radius: 15px;
+}
+.result label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.result select {
+  font: inherit;
+  padding: 8px;
+  border-radius: 6px;
+}
+#split b {
+  display: block;
+  margin-top: 16px;
+  font-size: 35px;
+  letter-spacing: -1px;
+}
+#split small {
+  font-size: 16px;
+  letter-spacing: 0;
+  color: #ced6ff;
+  background: none;
+}
+#split p {
+  font-size: 14px;
+  margin: 0 0 13px;
+}
+#split div {
+  padding: 6px 0;
+  border-top: 1px solid #ffffff22;
+  font-size: 14px;
+}
+#trends text {
+  font: 14px system-ui;
+  fill: #cccfec;
+  text-anchor: end;
+}
+.legend {
+  margin: 10px auto;
+  font-size: 14px;
+  justify-content: center;
+  gap: 18px;
+}
+.legend span::before {
+  content: "●";
+  color: #a196ff;
+  margin-right: 6px;
+}
+.legend span:nth-child(2)::before {
+  color: #58e3c4;
+}
+.legend span:last-child::before {
+  color: #ffbb61;
+}
+.switch button[aria-pressed="false"] {
+  background: #fff1;
+}
+.demoNote {
+  font-size: 13px;
+  max-width: none;
+  color: #b7bce3;
+  margin: 25px 0 0;
+}
 .timer {
   background: white;
   color: #141b36;
