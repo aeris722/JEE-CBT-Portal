@@ -200,7 +200,7 @@ async function api(path, body) {
 let stopSystem,
   sessionKey = "",
   pendingPicture;
-function login(register = false) {
+function login(register = false, invitation = "") {
   stopSystem?.();
   sessionKey = "";
   box.close();
@@ -211,12 +211,14 @@ function login(register = false) {
   <p>${register ? "Use the invitation issued for your Gmail." : "Sign in to your practice dashboard."}</p>
   ${config.google && !register ? btn("Continue with Google", "google", "full") + '<small class="center">or use your access code</small>' : ""}
   <label>${register ? "Gmail address" : "Email address"}<input type="email" name="email" required autocomplete="username" placeholder="you@gmail.com"></label>
-  ${register ? '<label>One-time invitation<input type="password" name="invite" autocomplete="off" required placeholder="Invitation from the owner"></label>' : ""}
+  ${register ? `<label ${invitation ? "hidden" : ""}>One-time invitation<input type="password" name="invite" autocomplete="off" required placeholder="Invitation from the owner"></label>` : ""}
   <label>${register ? "Choose a private access code" : "Private access code"}<input type="password" name="password" required ${register ? 'minlength="12" maxlength="128" autocomplete="new-password" placeholder="At least 12 characters"' : 'autocomplete="current-password" placeholder="Enter your access code"'}></label>
+  ${register ? `<div class="joinTools">${btn("Generate private code", "generateCode", "bare accent")}${btn("Show code", "showCode", "bare")}</div><small>Save your own code for later sign-ins. Use at least 12 characters.</small>` : ""}
   <button class="primary full">${register ? "Create account" : "Sign in"} ${icon("arrow-right")}</button>
   <div class="join">${register ? "Already registered?" : "Have an invitation?"} ${btn(register ? "Sign in" : "Create account", register ? "signin" : "register", "bare accent")}</div>
   <small class="center">${register ? "Never use your Gmail password." : "Owners sign in with their special private code."}</small></form>${footer}</main></div>`;
   icons();
+  if (invitation) $("#login [name=invite]").value = invitation;
   stopSystem = animateSystem($(".sky"));
 }
 const links = {
@@ -257,6 +259,38 @@ function validateGeminiKey(value) {
     throw Error("Enter a valid Gemini API key from Google AI Studio.");
   return key;
 }
+const ownerPreview = location.hostname.endsWith(".preview.chatgpt.site");
+function memberList() {
+  if (!home.owner || !home.members?.length) return "";
+  return `<section class="card"><h3>Learner access</h3><p>Pausing access signs a learner out on all devices. Their work is kept for when you restore access.</p>
+ ${rowsTable(
+   ["Learner", "Access", ""],
+   home.members.map((member, index) => {
+     const op =
+       member.status === "Invited"
+         ? "cancel"
+         : member.status === "Paused"
+           ? "resume"
+           : "pause";
+     const label =
+       op === "cancel"
+         ? "Cancel invitation"
+         : op === "pause"
+           ? "Pause access"
+           : "Restore access";
+     return [
+       esc(member.email),
+       esc(member.status) +
+         (member.expires
+           ? "<small>Expires " +
+             esc(new Date(member.expires * 1000).toLocaleString()) +
+             "</small>"
+           : ""),
+       btn(label, "manage:" + op + ":" + index, "light"),
+     ];
+   }),
+ )}</section>`;
+}
 function settings() {
   pendingPicture = undefined;
   return (
@@ -283,9 +317,9 @@ function settings() {
  ${
    home.owner
      ? `<form class="card" id="invite"><h3>${icon("shield-check")} Invite a learner</h3><p>Each invitation works once for the specified Gmail and expires after 24 hours. Invite only people authorized to use the papers. Your score history stays private.</p>
- <p>Guests also need access to the server. A personal Cloud preview is owner-only.</p>
+ <p>${ownerPreview ? "Only you can open this Cloud preview. Learners need an invitation created on the shared host." : "Share the one-time invitation privately. Learners choose their own sign-in code. Never share your owner code."}</p>
  <label>Gmail address<input type="email" required name="email" placeholder="learner@gmail.com"></label>
- <div class="actions"><button class="primary">Create invitation</button></div></form>`
+ <div class="actions"><button class="primary">Create invitation</button></div></form>${memberList()}`
      : ""
  }`
   );
@@ -1240,7 +1274,7 @@ function drawExam() {
   const idx = (x) => a.ids.indexOf(x.id);
   const palette = main ? a.questions : pool;
   root.innerHTML = `<div class="exam ${a.exam}">
- <header><div class="examBrand"><img class="examLogo" src="/static/${main ? "nta" : "iitd"}.png" alt="${main ? "NTA" : "IIT Delhi"}"><b>${main ? "JEE (Main)" : "JEE (Advanced)"} <span> · ${a.name}</span></b><small>Unofficial practice</small></div>
+ <header><div class="examBrand"><img class="examLogo" src="/exam-logo/${main ? "nta" : "iitd"}" alt="${main ? "NTA" : "IIT Delhi"}"><b>${main ? "JEE (Main)" : "JEE (Advanced)"} <span> · ${a.name}</span></b><small>Unofficial practice</small></div>
  <div>${document.fullscreenEnabled ? btn("Full screen", "fullscreen", "bare wideControl") : ""}${btn("Instructions", "help", "bare", "info")}${btn("Exit", "exit", "bare")}</div></header>
  <div class="examTop"><b>${a.mode === "Full" ? "Full test" : a.mode + " practice"} · English</b><small id="pending">${q.id in s.pending ? "Draft · save to count" : ""}</small><span id="sync">Saving…</span><strong>Time Left <span id="clock"></span></strong></div>
  <div class="examBody${s.hidePalette ? " noPalette" : ""}"><div class="examLeft">
@@ -1633,6 +1667,56 @@ async function action(act) {
   const [key, x, y] = act.split(":");
   if (key in links) return navigate(key);
   if (key === "signin" || key === "register") return login(key === "register");
+  if (key === "generateCode" || key === "showCode") {
+    const input = $("#login [name=password]");
+    if (key === "generateCode") {
+      const bytes = crypto.getRandomValues(new Uint8Array(18));
+      input.value = btoa(String.fromCharCode(...bytes))
+        .replaceAll("+", "-")
+        .replaceAll("/", "_");
+    }
+    input.type =
+      key === "generateCode" || input.type === "password" ? "text" : "password";
+    $('[data-do="showCode"]').textContent =
+      input.type === "text" ? "Hide code" : "Show code";
+    if (key === "generateCode") {
+      input.focus();
+      input.select();
+    }
+    return;
+  }
+  if (key === "copyInvite") {
+    const field = $("#inviteLink");
+    field.select();
+    try {
+      await navigator.clipboard.writeText(field.value);
+      $("[data-do=copyInvite]").textContent = "Copied";
+    } catch {
+      toast("Link selected. Copy it manually.");
+    }
+    return;
+  }
+  if (key === "manage") {
+    const person = home.members[+y];
+    const label = {
+      pause: "Pause access",
+      resume: "Restore access",
+      cancel: "Cancel invitation",
+    }[x];
+    return modal(
+      `<h2>${label}?</h2><p>${esc(person.email)}</p><div class="actions">${btn("Go back", "close")}${btn(label, "applyAccess:" + x + ":" + y, "primary")}</div>`,
+    );
+  }
+  if (key === "applyAccess") {
+    const result = await api("access", {
+      email: home.members[+y].email,
+      operation: x,
+    });
+    home.members = result.members;
+    box.close();
+    render();
+    return toast("Access updated");
+  }
   if (key === "rank") return rankForm(x);
   if (key === "revealKey") {
     const field = $("#geminiKey"),
@@ -1837,8 +1921,14 @@ async function submit(form) {
   }
   if (form.id === "invite") {
     const result = await api("invite", data);
+    home.members = result.members;
+    render();
+    const join =
+      location.origin + "/#join=" + encodeURIComponent(result.invite);
     return modal(
-      `<h2>Invitation ready</h2><p>Share this one-time code privately with ${esc(data.email)}. It expires in 24 hours.</p><label>Invitation code<input readonly value="${esc(result.invite)}"></label>`,
+      `<h2>Invitation ready</h2><p>For ${esc(data.email)} only. Expires in 24 hours and works once.</p>
+       ${ownerPreview ? "<p>This personal preview cannot be shared. Use the shared deployment for external learners.</p>" : `<p>Send this link privately. They enter their Gmail and choose a personal access code.</p><label>Invitation link<input readonly id="inviteLink" value="${esc(join)}"></label>${btn("Copy invitation link", "copyInvite", "primary full")}`}
+       <label>One-time code<input readonly id="inviteCode" value="${esc(result.invite)}"></label>`,
     );
   }
   if (form.id === "keySettings") {
@@ -1989,6 +2079,8 @@ for (let e of ["blur", "focus", "visibilitychange"])
     true,
   );
 async function boot() {
+  const join = location.hash.match(/^#join=([A-Za-z0-9_-]{24})$/)?.[1];
+  if (join) window.history.replaceState(null, "", "/");
   config = await api("config");
   const params = new URLSearchParams(location.search),
     code = params.get("code");
@@ -2002,8 +2094,10 @@ async function boot() {
   }
   try {
     await navigate(location.hash.slice(1) || "overview", true);
+    if (join)
+      toast("Already signed in. Open the invitation in a signed-out browser.");
   } catch (e) {
-    if (e.status === 401) login();
+    if (e.status === 401) login(!!join, join);
     else {
       toast(e.message);
       await navigate("overview", true);

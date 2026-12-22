@@ -100,7 +100,9 @@ with tempfile.TemporaryDirectory(dir=dest) as td, sync_playwright() as pw:
         do("clearKey")
         pg.fill("#invite [name=email]", "guest123@gmail.com")
         click("Create invitation")
-        invite = pg.locator("dialog input[readonly]").input_value()
+        invite = pg.locator("#inviteCode").input_value()
+        invitation_link = pg.locator("#inviteLink").input_value()
+        assert invitation_link.endswith("#join=" + invite)
         do("close")
         do("analytics")
         pg.wait_for_selector(".triple")
@@ -255,10 +257,17 @@ with tempfile.TemporaryDirectory(dir=dest) as td, sync_playwright() as pw:
         do("menu")
         do("logout")
         pg.wait_for_selector("#login")
-        do("register")
+        pg.goto(
+            "http://127.0.0.1:" + str(server.server_port) + "/?test=join#join=" + invite
+        )
+        pg.wait_for_selector("[data-do=generateCode]")
+        assert invite not in pg.url
         pg.fill("[name=email]", "guest123@gmail.com")
-        pg.fill("[name=invite]", invite)
-        pg.fill("[name=password]", secrets.token_urlsafe())
+        assert pg.locator("[name=invite]").input_value() == invite
+        do("generateCode")
+        assert len(pg.locator("[name=password]").input_value()) == 24
+        do("showCode")
+        expect(pg.locator("[name=password]")).to_have_attribute("type", "password")
         click("Create account")
         pg.wait_for_selector(".graph")
         do("menu")

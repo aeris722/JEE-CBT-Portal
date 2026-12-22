@@ -1,4 +1,17 @@
 /* Lakshya */
+.joinTools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 6px 0;
+}
+.joinTools button.bare {
+  font-size: 12px;
+  padding: 6px 0;
+}
+#login label[hidden] {
+  display: none;
+}
 .geminiStar {
   background: linear-gradient(130deg, #3784fb 15%, #834ee2 50%, #eb7695 80%);
   color: transparent;

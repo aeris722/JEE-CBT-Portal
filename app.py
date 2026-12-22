@@ -19,8 +19,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from engine import SUBJECTS, choose, plan, profile, review_queue, summarize, valid
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / ".private"
-DATA.mkdir(exist_ok=True, mode=0o700)
+DATA = Path(os.environ.get("LAKSHYA_DATA_DIR", ROOT / ".private"))
+DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
 os.umask(0o077)
 
 
@@ -43,9 +43,12 @@ def save_secret(path, value):
 
 def public_origin():
     path = DATA / "public-origin"
-    if not path.exists():
+    configured = os.environ.get("LAKSHYA_ORIGIN") or os.environ.get(
+        "RENDER_EXTERNAL_URL"
+    )
+    if not configured and not path.exists():
         return None
-    address = path.read_text().strip().removesuffix("/")
+    address = (configured or path.read_text()).strip().removesuffix("/")
     if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", address):
         raise ValueError("Expected a single HTTPS origin in .private/public-origin")
     return address
@@ -97,6 +100,7 @@ def init():
         CREATE TABLE IF NOT EXISTS prefs(email TEXT PRIMARY KEY,data TEXT);
         CREATE TABLE IF NOT EXISTS failures(ip TEXT,at INTEGER);
         CREATE TABLE IF NOT EXISTS invitations(email TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS suspended(email TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY,email TEXT,expires INTEGER,data TEXT);
         """)
 
@@ -133,6 +137,11 @@ def token_hash():
 def authenticate(email):
     token = opaque()
     with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if c.execute("SELECT 1 FROM suspended WHERE email=?", (email,)).fetchone():
+            abort(403, "This account is paused. Contact the person who invited you.")
+        if "auth_attempt" in g:
+            c.execute("DELETE FROM failures WHERE rowid=?", (g.auth_attempt,))
         c.execute(
             "DELETE FROM sessions WHERE token=? OR expires<?", (token_hash(), now())
         )
@@ -196,7 +205,7 @@ def guard():
         row = (
             db()
             .execute(
-                "SELECT users.email,owner FROM users JOIN sessions USING(email) WHERE token=? AND expires>?",
+                "SELECT users.email,owner FROM users JOIN sessions USING(email) WHERE token=? AND expires>? AND users.email NOT IN (SELECT email FROM suspended)",
                 (token_hash(), now()),
             )
             .fetchone()
@@ -242,6 +251,22 @@ def index():
     return send_file(ROOT / "index.html")
 
 
+@app.get("/healthz")
+def health():
+    db().execute("SELECT 1 FROM users LIMIT 1").fetchone()
+    return {"ready": True}
+
+
+@app.get("/exam-logo/<name>")
+def exam_logo(name):
+    if name not in ("nta", "iitd"):
+        abort(404)
+    path = DATA / "logos" / (name + ".png")
+    if not path.exists():
+        path = ROOT / "static" / (name + ".png")
+    return send_file(path if path.exists() else ROOT / "static" / "logo.svg")
+
+
 @app.get("/api/config")
 def config():
     return {"google": SSO}
@@ -256,14 +281,18 @@ def throttle_auth():
             >= 15
         ):
             abort(429)
-        c.execute("INSERT INTO failures VALUES(?,?)", (ip, now()))
+        # The public reverse proxy can give many learners the same remote
+        # address. Count outstanding and failed checks, not successful logins.
+        g.auth_attempt = c.execute(
+            "INSERT INTO failures VALUES(?,?)", (ip, now())
+        ).lastrowid
 
 
 @app.post("/api/invite")
 def invite():
     if not g.owner:
         abort(403)
-    address = request.json["email"].strip().lower()
+    address = required_text("email").lower()
     if (
         not re.fullmatch(r"[a-z0-9][a-z0-9.]{4,28}[a-z0-9]@gmail\.com", address)
         or ".." in address
@@ -279,17 +308,74 @@ def invite():
             "INSERT OR REPLACE INTO invitations VALUES(?,?,?)",
             (address, hashlib.sha256(token.encode()).hexdigest(), now() + 86400),
         )
-    return {"invite": token}
+    return {"invite": token, "members": members()}
+
+
+def required_text(field):
+    value = request.json.get(field)
+    if not isinstance(value, str) or not value.strip() or len(value) > 512:
+        abort(400, "Check the information you entered.")
+    return value.strip()
+
+
+def members():
+    if not g.owner:
+        abort(403)
+    return [
+        dict(row)
+        for row in db().execute(
+            """
+        SELECT email, 'Invited' AS status, expires FROM invitations WHERE expires > ?
+        UNION ALL
+        SELECT u.email, CASE WHEN s.email IS NULL THEN 'Active' ELSE 'Paused' END, NULL
+        FROM users AS u LEFT JOIN suspended AS s ON u.email=s.email
+        WHERE u.owner=0
+        ORDER BY email
+    """,
+            (now(),),
+        )
+    ]
+
+
+@app.post("/api/access")
+def access():
+    if not g.owner:
+        abort(403)
+    address = required_text("email").lower()
+    operation = request.json["operation"]
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if operation == "cancel":
+            if not c.execute(
+                "DELETE FROM invitations WHERE email=?", (address,)
+            ).rowcount:
+                abort(409, "The invitation is no longer pending. Refresh Settings.")
+        elif operation in ("pause", "resume"):
+            if not c.execute(
+                "SELECT 1 FROM users WHERE email=? AND owner=0", (address,)
+            ).fetchone():
+                abort(404)
+            if operation == "pause":
+                c.execute("INSERT OR IGNORE INTO suspended VALUES(?)", (address,))
+                c.execute("DELETE FROM sessions WHERE email=?", (address,))
+            else:
+                c.execute("DELETE FROM suspended WHERE email=?", (address,))
+        else:
+            abort(400)
+    return {"members": members()}
 
 
 @app.post("/api/register")
 def register():
     throttle_auth()
-    email = request.json["email"].strip().lower()
-    secret = request.json["password"].strip()
+    email = required_text("email").lower()
+    secret = required_text("password")
     if not 12 <= len(secret) <= 128 or email == secret.lower():
         abort(400, "Choose a unique access code of 12 to 128 characters.")
-    digest = hashlib.sha256(request.json["invite"].strip().encode()).hexdigest()
+    invitation = required_text("invite")
+    if secret == invitation:
+        abort(400, "Choose a personal access code different from the invitation.")
+    digest = hashlib.sha256(invitation.encode()).hexdigest()
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         used = c.execute(
@@ -313,7 +399,7 @@ def register():
 @app.post("/api/login")
 def login():
     throttle_auth()
-    email = request.json["email"].strip().lower()
+    email = required_text("email").lower()
     row = db().execute("SELECT password FROM users WHERE email=?", (email,)).fetchone()
     pw = request.json["password"]
     if (
@@ -457,6 +543,8 @@ def preferences():
                 )
             ):
                 abort(400, "Enter positive whole ranks or leave the fields empty.")
+            if id not in history():
+                abort(400, "This workspace has no imported results for this paper.")
             if history()[id]["rank"] and ranks[0] is not None:
                 abort(400, "A published rank is already available.")
             p.setdefault("ranks", {})[id] = ranks
@@ -557,6 +645,7 @@ def home():
     return {
         "email": g.email,
         "owner": g.owner,
+        **({"members": members()} if g.owner else {}),
         "prefs": pref,
         "history": h,
         "attempts": list(map(short, aa)),
@@ -961,4 +1050,4 @@ def coach(id):
 if __name__ == "__main__":
     from waitress import serve
 
-    serve(app, host="0.0.0.0", port=3000, threads=8)
+    serve(app, host="0.0.0.0", port=int(os.environ.get("PORT", "3000")), threads=8)

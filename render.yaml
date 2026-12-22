@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: lakshya-learners
+    runtime: docker
+    plan: starter
+    region: singapore
+    autoDeployTrigger: "off"
+    healthCheckPath: /healthz
+    disk:
+      name: learner-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: LAKSHYA_DATA_DIR
+        value: /var/data/learners
+      - key: LAKSHYA_TRANSFER_KEY
+        sync: false
+      - key: LAKSHYA_ADMIN_EMAIL
+        sync: false
+      - key: LAKSHYA_ADMIN_CODE
+        sync: false

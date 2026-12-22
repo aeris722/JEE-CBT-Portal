@@ -566,3 +566,44 @@ def test_separate_images(clients):
         assert all(
             w > 0 and h > 0 and data.startswith("iVBOR") for w, h, data in images
         )
+
+
+def test_invitation_lifecycle(clients):
+    owner, guest = clients
+    person = "invited333@gmail.com"
+    client = web.app.test_client()
+    assert "members" not in guest.get("/api/home").json
+    for operation in ("cancel", "pause", "resume"):
+        assert (
+            post(guest, "access", email=person, operation=operation).status_code == 403
+        )
+    assert (
+        post(owner, "access", email="a@example.org", operation="pause").status_code
+        == 404
+    )
+    org = post(owner, "invite", email=person).json
+    assert any(
+        row["email"] == person and row["status"] == "Invited" for row in org["members"]
+    )
+    assert org["invite"] not in str(owner.get("/api/home").json)
+    assert post(owner, "access", email=person, operation="cancel").status_code == 200
+    login = {"email": person, "password": "my-private-test-code"}
+    assert post(client, "register", invite=org["invite"], **login).status_code == 403
+    token = post(owner, "invite", email=person).json["invite"]
+    assert (
+        post(client, "register", email=person, password=token, invite=token).status_code
+        == 400
+    )
+    assert post(client, "register", invite=token, **login).status_code == 200
+    attempt = begin(client, web.PAPERS[0], "Physics")
+    other = web.app.test_client()
+    assert post(other, "login", **login).status_code == 200
+    assert post(owner, "access", email=person, operation="pause").status_code == 200
+    assert client.get("/api/home").status_code == 401
+    assert other.get("/api/attempt/" + attempt["id"]).status_code == 401
+    assert post(other, "login", **login).status_code == 403
+    assert post(owner, "access", email=person, operation="resume").status_code == 200
+    assert client.get("/api/home").status_code == 401
+    assert post(client, "login", **login).status_code == 200
+    assert client.get("/api/attempt/" + attempt["id"]).status_code == 200
+    assert "members" not in client.get("/api/home").json
