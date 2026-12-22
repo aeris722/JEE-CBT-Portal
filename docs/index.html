@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self';base-uri 'none';object-src 'none';form-action 'none'"
+    />
+    <title>Kepler · JEE practice</title>
+    <link rel="icon" href="./logo.svg" />
+    <link rel="stylesheet" href="./hub.css" />
+    <script type="module" src="./hub.js"></script>
+  </head>
+  <body>
+    <header>
+      <img width="38" src="./logo.svg" alt="" /> Kepler <small>JEE</small>
+    </header>
+    <main>
+      <section>
+        <span class="label">JEE MAIN &amp; ADVANCED</span>
+        <h1>Make every<br />attempt <em>count.</em></h1>
+        <p>
+          Open your private test papers, review mistakes and track your progress
+          across subjects.
+        </p>
+        <a class="launch" id="launch" href="#workspace"
+          >Open private workspace →</a
+        >
+        <details id="workspace">
+          <summary>Connect a private workspace</summary>
+          <form id="connect">
+            <label
+              >Private Cloud preview URL<input
+                required
+                type="url"
+                id="address"
+                autocomplete="off"
+                placeholder="https://…preview.chatgpt.site/"
+            /></label>
+            <button>Connect</button>
+          </form>
+          <p>
+            Use the personal preview link from your chat. Passwords and API keys
+            belong only on the private site.
+          </p>
+        </details>
+        <canvas
+          aria-label="Animated solar system with a curved gravitational field"
+        ></canvas>
+      </section>
+      <section class="timer">
+        <span class="label">Practice tools</span>
+        <h2>Pace timer</h2>
+        <p>
+          Set a target pace for a paper or a practice set. The clock runs in
+          this browser.
+        </p>
+        <div class="presets">
+          <button data-count="75" data-time="180">Main</button
+          ><button data-count="54" data-time="180">Advanced</button
+          ><button data-count="10" data-time="25">Quick set</button>
+        </div>
+        <form id="pace">
+          <div class="fields">
+            <label
+              >Questions<input
+                type="number"
+                value="75"
+                min="1"
+                max="300"
+                id="count"
+                required
+            /></label>
+            <label
+              >Minutes<input
+                type="number"
+                value="180"
+                min="1"
+                max="360"
+                id="minutes"
+                required
+            /></label>
+          </div>
+          <output id="clock" aria-live="off"></output>
+          <progress id="progress" value="0" max="1"></progress>
+          <p id="paceInfo"></p>
+          <div class="fields">
+            <button id="start">Start timer</button
+            ><button type="button" id="reset">Reset</button>
+          </div>
+        </form>
+      </section>
+    </main>
+    <footer>
+      Independent practice tool · Developer
+      <a href="https://github.com/aeris722" rel="noreferrer">@aeris722</a>
+    </footer>
+  </body>
+</html>
