@@ -1,0 +1,454 @@
+/* Kepler */
+:root {
+  --p: #5040d9;
+  --b: #e2e5f0;
+  --bg: #f5f7fc;
+  --shadow: 0 3px 12px #25246406;
+}
+.login {
+  grid-template-columns: 1.1fr 1fr;
+}
+.login section {
+  background:
+    radial-gradient(ellipse at 65% 77%, #29236a, transparent 64%),
+    linear-gradient(155deg, #0a1027, #161440 62%, #0e1633);
+  padding: 5.4vh 9%;
+}
+.login section:before {
+  background-image:
+    radial-gradient(#fff8 0.7px, transparent 1px),
+    radial-gradient(#a5bcff88 0.8px, transparent 1px),
+    radial-gradient(#b1b1ff4a 1px, transparent 1.5px);
+  background-size:
+    87px 79px,
+    117px 137px,
+    47px 51px;
+  background-position:
+    0 0,
+    18px 23px,
+    24px 18px;
+  mask-image: linear-gradient(145deg, #0006, black);
+}
+.login .brand {
+  margin-bottom: 7vh;
+  font-size: 28px;
+}
+.login .brand small {
+  background: #e9e6ff20;
+  color: #eae7ff;
+}
+.login h1 {
+  font-size: clamp(38px, min(5vw, 8vh), 100px);
+  font-weight: 660;
+  line-height: 1.03;
+}
+.login h1 em {
+  font: inherit;
+  letter-spacing: inherit;
+  color: #a498ff;
+}
+.login section p {
+  font-size: clamp(14px, 1.15vw, 19px);
+  max-width: 420px;
+  margin-top: 16px;
+}
+.login section .eyebrow {
+  color: #87ede0;
+}
+.sky {
+  position: absolute;
+  bottom: 0;
+  width: 106%;
+  height: 50%;
+  left: -3%;
+  pointer-events: none;
+  z-index: -1;
+}
+.login main {
+  padding: 52px 30px 88px;
+}
+.login footer {
+  bottom: 10px;
+}
+.login form {
+  width: min(392px, 100%);
+}
+.login .join {
+  margin: 0 0 10px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+.login .join button {
+  padding: 5px;
+}
+.login button.primary {
+  background: linear-gradient(110deg, #5749df, #4937c7);
+  box-shadow: 0 5px 12px #5644d82b;
+}
+.login button.primary:hover {
+  filter: brightness(1.08);
+}
+.app aside nav button.current {
+  box-shadow: inset 3px 0 var(--p);
+}
+.app aside {
+  overflow-y: auto;
+}
+.identity b,
+.candidate b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profileInfo,
+.examRight .candidate {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 18px 0 5px;
+}
+.profileInfo {
+  overflow-wrap: anywhere;
+}
+.profileInfo .avatar {
+  width: 76px;
+  height: 76px;
+  font-size: 23px;
+}
+.settings .stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.settings small {
+  margin-top: 6px;
+}
+.rankPair .row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rankPair .row select {
+  margin: 0;
+  width: auto;
+  font-size: 12px;
+}
+.rankPair p {
+  font-size: 13px;
+}
+.rankPair .chart {
+  margin: 22px 0 11px;
+  width: 100%;
+}
+.rankBest {
+  background: #e6f8f0;
+  color: #057c54;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-weight: 650;
+  font-size: 12px;
+}
+/* Exam view */
+.exam header {
+  padding: 4px 12px;
+  gap: 4px;
+  flex: none;
+}
+.exam header > div {
+  display: flex;
+  align-items: center;
+}
+.examBrand {
+  gap: 12px;
+}
+.examBrand small {
+  color: #ffdb92;
+  letter-spacing: 0.15px;
+}
+.examLogo {
+  height: 37px;
+  max-width: 140px;
+  object-fit: contain;
+  background: white;
+  border-radius: 3px;
+  padding: 3px;
+}
+.Advanced .examLogo {
+  height: 38px;
+  border-radius: 50%;
+}
+.Advanced .examTop {
+  background: #f4f6f9;
+}
+.examTop {
+  padding: 6px 14px;
+}
+.examTop #pending {
+  font-weight: 600;
+  color: #a44400;
+}
+.examRight .candidate {
+  background: #eef4fa;
+  border-bottom: 1px solid #abbcc9;
+  padding: 10px 12px;
+}
+.examRight .candidate > div {
+  min-width: 0;
+}
+.examRight .avatar {
+  width: 46px;
+  height: 46px;
+  border: 1px solid #b3c7de;
+  background: #fff;
+  color: #315978;
+  border-radius: 2px;
+}
+.examRight .candidate b {
+  color: #173850;
+}
+.Advanced {
+  --blue: #197db7;
+  --panel: #e4f2fb;
+}
+.Advanced .tabs:not(.sections) {
+  background: #3f484e;
+}
+.Advanced .tabs.sections button {
+  border-radius: 3px;
+}
+.Advanced .examRight .submit {
+  background: #3299cd;
+  border-color: #1d83b5;
+}
+.Advanced .tabs button.selected {
+  background: #197eb8;
+}
+.tabs {
+  padding: 4px 10px;
+}
+.tabs button {
+  padding: 6px 16px;
+}
+.questionInfo {
+  padding: 2px 12px;
+}
+.questionInfo .push {
+  display: flex;
+  align-items: center;
+}
+.exam .questionInfo button.bare {
+  padding: 5px;
+}
+.examActions {
+  padding: 6px 10px;
+  flex: none;
+}
+.examActions button {
+  padding: 10px 13px;
+}
+.examBottom {
+  padding: 3px 10px;
+}
+.examBottom button {
+  padding: 6px 12px;
+}
+.Main .examActions .save {
+  background: #318444;
+}
+.exam .qscroll {
+  position: relative;
+  padding: 10px;
+  min-width: 0;
+  overflow: auto;
+}
+.sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: start;
+  width: max-content;
+}
+.sheet img {
+  display: block;
+  max-width: none;
+  height: auto;
+  flex: none;
+}
+.sheet .controls {
+  display: grid;
+  gap: 5px;
+  padding: 0;
+  align-items: stretch;
+  justify-items: start;
+}
+.sheet.matrix .controls {
+  grid-template-columns: repeat(2, max-content);
+  gap: 7px 16px;
+}
+.sheet.split {
+  flex-direction: row;
+  gap: 22px;
+}
+.sheet .option {
+  width: 100%;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  padding: 5px 10px 5px 6px;
+  gap: 9px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  border-radius: 3px;
+}
+.sheet .option input {
+  margin: 0;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  accent-color: #1070bb;
+}
+.sheet .option:hover {
+  background: #f1f7fe;
+  border-color: #bdd3ec;
+}
+.sheet .option:has(input:checked) {
+  background: #e4f2ff;
+  border-color: #267fc1;
+}
+.sheet .option:has(input:focus-visible) {
+  outline: 2px solid #106ac3;
+}
+.choiceImg {
+  mix-blend-mode: multiply;
+}
+.keypad {
+  align-self: start;
+}
+@media (max-height: 720px) and (min-width: 791px) {
+  .tabs button,
+  .examActions button,
+  .examBottom button {
+    padding: 5px 9px;
+  }
+  .exam .examLogo {
+    height: 31px;
+  }
+  .examTop {
+    padding: 3px 12px;
+  }
+  .sheet .option {
+    min-height: 28px;
+    padding: 3px 6px;
+  }
+  .login .brand {
+    margin-bottom: 4vh;
+  }
+  .login main {
+    padding-top: 28px;
+  }
+}
+@media (max-width: 790px) {
+  .login section {
+    padding: 22px;
+    height: 220px;
+  }
+  .login section .brand {
+    margin-bottom: 25px;
+    font-size: 24px;
+  }
+  .login h1 {
+    font-size: clamp(25px, 6.25vw, 37px);
+  }
+  .login .sky {
+    left: 39%;
+    width: 71%;
+    height: 100%;
+    bottom: 0;
+  }
+  .login main {
+    padding: 27px 24px 15px;
+  }
+  .login footer {
+    position: static;
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  .login form > p {
+    margin-bottom: 16px;
+  }
+  .login h2 {
+    font-size: 28px;
+  }
+  .login .badge {
+    margin-bottom: 15px;
+  }
+  .exam .candidate,
+  .exam header .wideControl,
+  .questionInfo .format {
+    display: none;
+  }
+  .exam .examLogo {
+    height: 27px;
+    max-width: 66px;
+    padding: 2px;
+  }
+  .exam header {
+    padding: 3px 6px;
+  }
+  .exam header b {
+    font-size: 13px;
+  }
+  .exam header button {
+    font-size: 11px;
+  }
+  .examBrand {
+    gap: 5px;
+  }
+  .examBrand small {
+    max-width: 52px;
+    font-size: 10px;
+    line-height: 1.1;
+  }
+  .examTop strong,
+  #clock {
+    font-size: 13px;
+    margin: 0;
+  }
+  .examTop {
+    padding: 4px 6px;
+  }
+  .examTop #pending {
+    font-size: 10px;
+  }
+  .tabs button {
+    padding: 5px 8px;
+  }
+  .exam .questionInfo {
+    padding: 2px 6px;
+    gap: 5px;
+  }
+  .exam .examActions {
+    padding: 4px;
+    gap: 4px;
+  }
+  .exam .examActions button {
+    font-size: 10px;
+    padding: 7px 5px;
+  }
+  .sheet .option {
+    min-height: 32px;
+    padding: 3px;
+  }
+  .examRight {
+    height: 117px;
+    flex: none;
+  }
+  .sheet .keypad {
+    grid-template-columns: repeat(3, 44px);
+    padding: 5px;
+  }
+  .keypad button {
+    padding: 5px;
+  }
+}

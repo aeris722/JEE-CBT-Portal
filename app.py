@@ -1,0 +1,923 @@
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+from io import BytesIO
+from pathlib import Path
+from urllib.parse import urlencode
+
+import requests
+from flask import Flask, abort, g, jsonify, request, send_file, session
+from PIL import Image, ImageOps
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from engine import SUBJECTS, choose, plan, profile, review_queue, summarize, valid
+
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / ".private"
+DATA.mkdir(exist_ok=True, mode=0o700)
+os.umask(0o077)
+
+
+def read(name):
+    return json.loads((DATA / (name + ".json")).read_text())
+
+
+def opaque():
+    return secrets.token_urlsafe(32)
+
+
+def now():
+    return int(time.time())
+
+
+def save_secret(path, value):
+    with path.open("x") as f:
+        f.write(value)
+
+
+def public_origin():
+    path = DATA / "public-origin"
+    if not path.exists():
+        return None
+    address = path.read_text().strip().removesuffix("/")
+    if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", address):
+        raise ValueError("Expected a single HTTPS origin in .private/public-origin")
+    return address
+
+
+if not (DATA / "secret").exists():
+    save_secret(DATA / "secret", opaque())
+app = Flask(__name__)
+app.config.update(
+    SECRET_KEY=(DATA / "secret").read_text(),
+    PUBLIC_ORIGIN=public_origin(),
+    MAX_CONTENT_LENGTH=2_000_000,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_NAME="orbit_gate",
+)
+app.config["SESSION_COOKIE_SECURE"] = bool(app.config["PUBLIC_ORIGIN"])
+PAPERS = read("papers")
+INDEX = {p["id"]: p for p in PAPERS}
+BANK = {q["id"]: q for p in PAPERS for q in p["items"]}
+SUPA = os.getenv("SUPABASE_URL", "").rstrip("/")
+PUB = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+SSO = bool(PUB and re.fullmatch(r"https://[a-z0-9-]+\.supabase\.co", SUPA))
+DB = DATA / "orbit.sqlite"
+
+
+def db():
+    if "con" not in g:
+        g.con = sqlite3.connect(DB, timeout=10)
+        g.con.row_factory = sqlite3.Row
+    return g.con
+
+
+@app.teardown_appcontext
+def close(_):
+    if "con" in g:
+        g.con.close()
+
+
+def init():
+    with sqlite3.connect(DB) as c:
+        c.executescript("""
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS users(email TEXT PRIMARY KEY, password TEXT, owner INT NOT NULL DEFAULT 0);
+        CREATE UNIQUE INDEX IF NOT EXISTS owner ON users(owner) WHERE owner=1;
+        CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,email TEXT,expires INTEGER);
+        CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,email TEXT,data TEXT);
+        CREATE INDEX IF NOT EXISTS account ON attempts(email);
+        CREATE TABLE IF NOT EXISTS prefs(email TEXT PRIMARY KEY,data TEXT);
+        CREATE TABLE IF NOT EXISTS failures(ip TEXT,at INTEGER);
+        CREATE TABLE IF NOT EXISTS invitations(email TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY,email TEXT,expires INTEGER,data TEXT);
+        """)
+
+
+init()
+
+
+def provision(email, owner=False):
+    email = email.strip().lower()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise ValueError("Expected an email.")
+    password = opaque()
+    with sqlite3.connect(DB) as c:
+        c.execute(
+            "INSERT INTO users VALUES(?,?,?)",
+            (email, generate_password_hash(password), int(owner)),
+        )
+        # A private offline login for invited users, separate from OAuth.
+        save_secret(
+            DATA
+            / (
+                "owner-access.txt"
+                if owner
+                else hashlib.sha256(email.encode()).hexdigest()[:12] + ".txt"
+            ),
+            password + "\n",
+        )
+
+
+def token_hash():
+    return hashlib.sha256(request.cookies.get("orbit", "").encode()).hexdigest()
+
+
+def authenticate(email):
+    token = opaque()
+    with db() as c:
+        c.execute(
+            "DELETE FROM sessions WHERE token=? OR expires<?", (token_hash(), now())
+        )
+        c.execute(
+            "INSERT INTO sessions VALUES(?,?,?)",
+            (hashlib.sha256(token.encode()).hexdigest(), email, now() + 30 * 86400),
+        )
+    r = jsonify(ok=True)
+    r.set_cookie(
+        "orbit",
+        token,
+        httponly=True,
+        samesite="Lax",
+        secure=secure(),
+        max_age=30 * 86400,
+    )
+    return r
+
+
+def secure():
+    return (
+        bool(app.config["PUBLIC_ORIGIN"])
+        or request.is_secure
+        or request.headers.get("Origin") == "https://" + request.host
+        or request.headers.get("X-Forwarded-Proto", "").split(",")[0] == "https"
+    )
+
+
+def origin():
+    # A TLS-terminating proxy can replace Host with the backend address.
+    # Pin the browser-facing origin independently of forwarded host headers.
+    if app.config["PUBLIC_ORIGIN"]:
+        return app.config["PUBLIC_ORIGIN"]
+    return ("https" if secure() else "http") + "://" + request.host
+
+
+@app.before_request
+def guard():
+    if request.method == "POST":
+        if request.headers.get("Sec-Fetch-Site") == "cross-site":
+            abort(403, "Open Kepler directly in a new tab before trying again.")
+        if not request.is_json or request.headers.get("X-Orbit") != "1":
+            abort(
+                403,
+                "Kepler could not verify the request. Refresh the page and try again.",
+            )
+        if "Origin" in request.headers and request.headers["Origin"] != origin():
+            abort(
+                403,
+                "This page address does not match Kepler’s private link. Reopen the private link.",
+            )
+        if not isinstance(request.json, dict):
+            abort(400)
+    if request.path.startswith("/api/") and request.endpoint not in (
+        "login",
+        "register",
+        "config",
+        "google",
+        "exchange",
+    ):
+        row = (
+            db()
+            .execute(
+                "SELECT users.email,owner FROM users JOIN sessions USING(email) WHERE token=? AND expires>?",
+                (token_hash(), now()),
+            )
+            .fetchone()
+        )
+        if not row:
+            abort(401)
+        g.email = row["email"]
+        g.owner = bool(row["owner"])
+
+
+@app.after_request
+def harden(res):
+    res.headers.update(
+        {
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
+        }
+    )
+    return res
+
+
+@app.errorhandler(HTTPException)
+def error(e):
+    return jsonify(error=e.description), e.code
+
+
+@app.errorhandler(ValueError)
+def invalid(e):
+    return jsonify(error=str(e)[:200]), 400
+
+
+@app.errorhandler(KeyError)
+@app.errorhandler(TypeError)
+def bad(_):
+    return jsonify(error="Invalid request"), 400
+
+
+@app.get("/")
+def index():
+    return send_file(ROOT / "index.html")
+
+
+@app.get("/api/config")
+def config():
+    return {"google": SSO}
+
+
+def throttle_auth():
+    ip = request.remote_addr
+    with db() as c:
+        c.execute("DELETE FROM failures WHERE at<?", (now() - 300,))
+        if (
+            c.execute("SELECT count(*) FROM failures WHERE ip=?", (ip,)).fetchone()[0]
+            >= 15
+        ):
+            abort(429)
+        c.execute("INSERT INTO failures VALUES(?,?)", (ip, now()))
+
+
+@app.post("/api/invite")
+def invite():
+    if not g.owner:
+        abort(403)
+    address = request.json["email"].strip().lower()
+    if (
+        not re.fullmatch(r"[a-z0-9][a-z0-9.]{4,28}[a-z0-9]@gmail\.com", address)
+        or ".." in address
+    ):
+        abort(400, "Enter a Gmail address.")
+    token = secrets.token_urlsafe(18)
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if c.execute("SELECT 1 FROM users WHERE email=?", (address,)).fetchone():
+            abort(409, "This account already exists.")
+        c.execute("DELETE FROM invitations WHERE expires <= ?", (now(),))
+        c.execute(
+            "INSERT OR REPLACE INTO invitations VALUES(?,?,?)",
+            (address, hashlib.sha256(token.encode()).hexdigest(), now() + 86400),
+        )
+    return {"invite": token}
+
+
+@app.post("/api/register")
+def register():
+    throttle_auth()
+    email = request.json["email"].strip().lower()
+    secret = request.json["password"].strip()
+    if not 12 <= len(secret) <= 128 or email == secret.lower():
+        abort(400, "Choose a unique access code of 12 to 128 characters.")
+    digest = hashlib.sha256(request.json["invite"].strip().encode()).hexdigest()
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        used = c.execute(
+            "DELETE FROM invitations WHERE email=? AND digest=? AND expires>?",
+            (email, digest, now()),
+        )
+        if (
+            not used.rowcount
+            or c.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone()
+        ):
+            abort(
+                403,
+                "Check the Gmail address and one-time invite. Existing accounts should sign in.",
+            )
+        c.execute(
+            "INSERT INTO users VALUES(?,?,0)", (email, generate_password_hash(secret))
+        )
+    return authenticate(email)
+
+
+@app.post("/api/login")
+def login():
+    throttle_auth()
+    email = request.json["email"].strip().lower()
+    row = db().execute("SELECT password FROM users WHERE email=?", (email,)).fetchone()
+    pw = request.json["password"]
+    if (
+        not isinstance(pw, str)
+        or len(pw) > 250
+        or not row
+        or not check_password_hash(row[0], pw.strip())
+    ):
+        abort(401, "Check your invited email and private access code.")
+    return authenticate(email)
+
+
+@app.post("/api/google")
+def google():
+    if not SSO:
+        abort(503, "Google sign-in requires Supabase configuration.")
+    verifier = opaque()
+    session["pkce"] = verifier
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        .decode()
+        .rstrip("=")
+    )
+    return {
+        "url": SUPA
+        + "/auth/v1/authorize?"
+        + urlencode(
+            {
+                "provider": "google",
+                "redirect_to": origin() + "/",
+                "code_challenge": challenge,
+                "code_challenge_method": "s256",
+            }
+        )
+    }
+
+
+@app.post("/api/exchange")
+def exchange():
+    verifier = session.pop("pkce", None)
+    if not SSO or not verifier:
+        abort(403)
+    try:
+        r = requests.post(
+            SUPA + "/auth/v1/token?grant_type=pkce",
+            headers={"apikey": PUB},
+            json={"auth_code": request.json["code"], "code_verifier": verifier},
+            timeout=15,
+        )
+        if not r.ok:
+            abort(403, "Google authorization expired.")
+        u = r.json()["user"]
+        email = u["email"].lower()
+        if (
+            not u.get("email_confirmed_at")
+            or u["app_metadata"].get("provider") != "google"
+            or not any(
+                i["provider"] == "google"
+                and i["identity_data"].get("email_verified") is True
+                and i["identity_data"].get("email", "").lower() == email
+                for i in u["identities"]
+            )
+        ):
+            abort(403)
+        account = (
+            db().execute("SELECT owner FROM users WHERE email=?", (email,)).fetchone()
+        )
+        if not account:
+            abort(403, "This account has no invitation.")
+        if account["owner"]:
+            abort(403, "Sign in with your private owner code.")
+        return authenticate(email)
+    except requests.RequestException:
+        abort(503, "Supabase is unavailable.")
+
+
+@app.post("/api/logout")
+def logout():
+    with db() as c:
+        c.execute("DELETE FROM sessions WHERE token=?", (token_hash(),))
+    session.clear()
+    r = jsonify(ok=True)
+    r.delete_cookie("orbit")
+    return r
+
+
+def prefs():
+    row = db().execute("SELECT data FROM prefs WHERE email=?", (g.email,)).fetchone()
+    return json.loads(row[0]) if row else {"status": {}, "saved": [], "notes": {}}
+
+
+def avatar(value):
+    if not value:
+        return ""
+    if (
+        not isinstance(value, str)
+        or len(value) > 150000
+        or not value.startswith("data:image/jpeg;base64,")
+    ):
+        abort(400, "Select a smaller image.")
+    try:
+        raw = base64.b64decode(value.split(",", 1)[1], validate=True)
+        with Image.open(BytesIO(raw), formats=("JPEG",)) as image:
+            if max(image.size) > 512:
+                abort(400, "Image too large.")
+            output = BytesIO()
+            ImageOps.fit(image.convert("RGB"), (192, 192)).save(
+                output, format="JPEG", quality=88
+            )
+            return (
+                "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode()
+            )
+    except (OSError, ValueError, Image.DecompressionBombError):
+        abort(400, "Choose a valid profile picture.")
+
+
+@app.post("/api/preferences")
+def preferences():
+    body = request.json
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        p = prefs()
+        id = body["id"]
+        if id == "account":
+            name = body["name"]
+            if not isinstance(name, str) or len(name) > 55:
+                abort(400, "Use a shorter name.")
+            p["name"] = name.strip()
+            if "picture" in body:
+                p["picture"] = avatar(body["picture"])
+        elif id in INDEX and "ranks" in body:
+            ranks = body["ranks"]
+            if not g.owner:
+                abort(403)
+            if (
+                not isinstance(ranks, list)
+                or len(ranks) != 4
+                or any(
+                    n is not None and (type(n) is not int or not 1 <= n <= 10000000)
+                    for n in ranks
+                )
+            ):
+                abort(400, "Enter positive whole ranks or leave the fields empty.")
+            if history()[id]["rank"] and ranks[0] is not None:
+                abort(400, "A published rank is already available.")
+            p.setdefault("ranks", {})[id] = ranks
+        elif id in INDEX and body.get("status") in ["To do", "In progress", "Done"]:
+            p["status"][id] = body["status"]
+        elif id in BANK and "saved" in body:
+            saved = set(p["saved"])
+            (saved.add if body["saved"] else saved.discard)(id)
+            p["saved"] = list(saved)
+        elif id in BANK and isinstance(body.get("note"), str):
+            p["notes"][id] = body["note"][:1500]
+        else:
+            abort(400)
+        c.execute("INSERT OR REPLACE INTO prefs VALUES(?,?)", (g.email, json.dumps(p)))
+    return p
+
+
+def history():
+    return read("history") if g.owner else {}
+
+
+def put(a):
+    db().execute(
+        "UPDATE attempts SET data=? WHERE id=? AND email=?",
+        (json.dumps(a), a["id"], g.email),
+    )
+
+
+def get(id):
+    row = (
+        db()
+        .execute("SELECT data FROM attempts WHERE id=? AND email=?", (id, g.email))
+        .fetchone()
+    )
+    if not row:
+        abort(404)
+    return json.loads(row[0])
+
+
+def finish(a):
+    a["finish"] = min(now(), a["deadline"])
+    a["report"] = summarize(a, BANK)
+    put(a)
+
+
+def attempts():
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        aa = [
+            json.loads(r[0])
+            for r in c.execute(
+                "SELECT data FROM attempts WHERE email=? ORDER BY rowid DESC",
+                (g.email,),
+            )
+        ]
+        for a in aa:
+            if not a.get("finish") and now() >= a["deadline"]:
+                finish(a)
+        return aa
+
+
+def short(a):
+    d = {k: v for k, v in a.items() if k not in ("state", "report", "ids", "coach")}
+    d["count"] = len(a["ids"])
+    if a.get("report"):
+        d.update({k: a["report"][k] for k in ["score", "maximum", "active", "elapsed"]})
+        d["subjects"] = [
+            sum(
+                r["marks"] for r in a["report"]["rows"] if BANK[r["id"]]["subject"] == s
+            )
+            for s in SUBJECTS
+        ]
+        d["negatives"] = -sum(min(0, r["marks"]) for r in a["report"]["rows"])
+        d["changes"] = sum(r["delta"] for r in a["report"]["rows"])
+    return d
+
+
+@app.get("/api/home")
+def home():
+    aa = attempts()
+    h = history()
+    pref = prefs()
+    recent = {}
+    for a in sorted(aa, key=lambda a: a.get("finish", 0)):
+        for idx, row in enumerate(a.get("report", {}).get("rows", [])):
+            q = BANK[row["id"]]
+            recent[q["id"]] = {
+                "id": q["id"],
+                "paper": q["paper"],
+                "subject": q["subject"],
+                "n": q["n"],
+                "exam": a["exam"],
+                "status": row["status"],
+                "attempt": a["id"],
+                "idx": idx,
+            }
+    queue = review_queue(aa, now())
+    return {
+        "email": g.email,
+        "owner": g.owner,
+        "prefs": pref,
+        "history": h,
+        "attempts": list(map(short, aa)),
+        "mistakes": [
+            dict(r, **queue.get(r["id"], {}))
+            for r in recent.values()
+            if r["id"] in queue or r["id"] in pref["saved"]
+        ],
+        "papers": [
+            {
+                k: v
+                for k, v in p.items()
+                if k not in ["items", "file", "keyPages", "missing", "flags"]
+            }
+            for p in PAPERS
+        ],
+        "profile": profile(PAPERS, h, aa, BANK),
+    }
+
+
+def ask(prompt, payload):
+    key = request.json.get("apiKey", "").strip()
+    if not re.fullmatch(r"sk-[a-zA-Z0-9_-]{18,512}", key):
+        abort(400, "Enter a valid OpenAI API key or use local mode.")
+    try:
+        resp = requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={"Authorization": "Bearer " + key},
+            json={
+                "model": "gpt-4.1-mini",
+                "store": False,
+                "messages": [
+                    {"role": "system", "content": prompt},
+                    {"role": "user", "content": json.dumps(payload)},
+                ],
+            },
+            timeout=40,
+            allow_redirects=False,
+        )
+        if resp.status_code in [401, 403]:
+            abort(
+                400, "Provider denied access. Check your API key or network settings."
+            )
+        if resp.status_code != 200:
+            abort(502, "Provider unavailable. Retry later or use local mode.")
+        return resp.json()["choices"][0]["message"]["content"][:12000]
+    except (requests.RequestException, KeyError, ValueError, IndexError, TypeError):
+        abort(
+            502,
+            "Could not reach the AI provider. Local practice and reports are available.",
+        )
+
+
+def make_draft(data):
+    id = opaque()
+    with db() as c:
+        c.execute("DELETE FROM drafts WHERE expires<?", (now(),))
+        c.execute(
+            "INSERT INTO drafts VALUES(?,?,?,?)",
+            (id, g.email, now() + 3600, json.dumps(data)),
+        )
+    return id
+
+
+def draft(id):
+    row = (
+        db()
+        .execute(
+            "SELECT data FROM drafts WHERE id=? AND email=? AND expires>?",
+            (id, g.email, now()),
+        )
+        .fetchone()
+    )
+    if not row:
+        abort(404, "Practice selection expired. Choose your test again.")
+    return json.loads(row[0])
+
+
+@app.post("/api/prepare")
+def prepare():
+    cfg = request.json
+    if cfg.get("paper"):
+        p = INDEX[cfg["paper"]]
+        subject = cfg.get("subject", "All")
+        if subject not in SUBJECTS + ["All"]:
+            abort(400)
+        ids = [q["id"] for q in p["items"] if subject in ("All", q["subject"])]
+        if any(BANK[id]["issues"] for id in ids):
+            abort(409, "This paper needs review before use.")
+        data = {
+            "paper": p["id"],
+            "name": p["name"],
+            "exam": p["exam"],
+            "mode": "Full" if subject == "All" else "Subject",
+            "subject": subject,
+            "minutes": 180 if subject == "All" else 60,
+            "ids": ids,
+        }
+    else:
+        aa = attempts()
+        due = {id for id, v in review_queue(aa, now()).items() if v["ready"]}
+        groups = plan(cfg, PAPERS, BANK, aa, prefs()["saved"], due)
+        minutes = cfg["minutes"]
+        if type(minutes) != int or not 1 <= minutes <= 540:
+            abort(400, "Choose 1–540 minutes.")
+        data = {
+            "paper": None,
+            "name": "Custom practice",
+            "exam": cfg["exam"],
+            "mode": "Custom",
+            "subject": cfg["subject"],
+            "minutes": minutes,
+            "groups": groups,
+        }
+        if cfg.get("ai"):
+            payload = {
+                "learner": profile(PAPERS, history(), aa, BANK)[cfg["exam"]],
+                "groups": [],
+            }
+            i = 0
+            for group in groups:
+                payload["groups"].append(
+                    {
+                        "subject": group["subject"],
+                        "kind": group["kind"],
+                        "take": group["take"],
+                        "candidates": [
+                            [i + j, BANK[id]["challenge"]]
+                            for j, id in enumerate(group["options"])
+                        ],
+                    }
+                )
+                i += len(group["options"])
+            data["payload"] = payload
+            return {"draft": make_draft(data), "payload": payload}
+        data["ids"] = choose(
+            groups,
+            BANK,
+            learner=profile(PAPERS, history(), aa, BANK)[cfg["exam"]]["subjects"],
+        )
+    return prepared(data)
+
+
+@app.post("/api/balance")
+def balance():
+    data = draft(request.json["draft"])
+    raw = ask(
+        "Select exactly take different candidate indexes per group. [index,estimated difficulty 0..1]. Balance easy, medium, stretch. Tilt toward mastery for weaker subjects. Return only a JSON array of integer indexes.",
+        data["payload"],
+    )
+    try:
+        picks = json.loads(raw)
+        if not isinstance(picks, list):
+            abort(502, "Invalid selection from provider. Retry or use local balancing.")
+    except ValueError:
+        abort(502, "Invalid choice from provider. Retry or use local balancing.")
+    data["ids"] = choose(data["groups"], BANK, picks)
+    data["name"] = "AI practice"
+    return prepared(data)
+
+
+def prepared(data):
+    for k in ("groups", "payload"):
+        data.pop(k, None)
+    counts = {}
+    for id in data["ids"]:
+        q = BANK[id]
+        group = (q["subject"], q["section"], q["kind"], q["points"], q["penalty"])
+        counts[group] = counts.get(group, 0) + 1
+    return {
+        "draft": make_draft(data),
+        "details": {k: v for k, v in data.items() if k != "ids"},
+        "rules": [[*key, n] for key, n in counts.items()],
+    }
+
+
+@app.post("/api/repeat/<id>")
+def repeat(id):
+    original = get(id)
+    if not original.get("finish"):
+        abort(400)
+    return prepared(
+        {
+            k: original[k]
+            for k in ["paper", "name", "mode", "exam", "subject", "minutes", "ids"]
+        }
+    )
+
+
+@app.post("/api/start")
+def start():
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        a = draft(request.json["draft"])
+        if not a.get("ids") or request.json.get("ack") is not True:
+            abort(400)
+        t = now()
+        a.update(
+            id=opaque(), start=t, deadline=t + a["minutes"] * 60, state={}, revision=0
+        )
+        c.execute(
+            "INSERT INTO attempts VALUES(?,?,?)", (a["id"], g.email, json.dumps(a))
+        )
+        c.execute("DELETE FROM drafts WHERE id=?", (request.json["draft"],))
+    return {"id": a["id"]}
+
+
+def validate(state, a):
+    ids = set(a["ids"])
+    if not isinstance(state, dict) or state.get("current") not in ids:
+        abort(400)
+    for name in ("answers", "pending"):
+        if not isinstance(state.get(name), dict):
+            abort(400)
+        for id, val in state[name].items():
+            if id not in ids or not valid(BANK[id], val):
+                abort(400, "Invalid response format.")
+    if any(id not in ids for id in state["review"]):
+        abort(400)
+    if not isinstance(state["visits"], list) or len(state["visits"]) > 12000:
+        abort(400)
+    total = 0
+    for v in state["visits"]:
+        if v["id"] not in ids or not valid(BANK[v["id"]], v.get("answer", "")):
+            abort(400)
+        for k in ("at", "time", "changes"):
+            if type(v[k]) not in (float, int) or not 0 <= v[k] <= 50000:
+                abort(400)
+        total += v["time"]
+    if total > now() - a["start"] + 10:
+        abort(400, "Check the clock and reload.")
+    return state
+
+
+@app.route("/api/attempt/<id>", methods=["GET", "POST"])
+def attempt(id):
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        a = get(id)
+        if not a.get("finish"):
+            if now() >= a["deadline"]:
+                finish(a)
+            elif request.method == "POST":
+                if request.json["revision"] != a["revision"]:
+                    abort(409, "Another tab saved this test. Reload to continue.")
+                a["state"] = validate(request.json["state"], a)
+                a["revision"] += 1
+                if request.json.get("submit"):
+                    finish(a)
+                else:
+                    put(a)
+                    return {"revision": a["revision"], "now": now()}
+    fields = (
+        "id",
+        "paper",
+        "n",
+        "local",
+        "section",
+        "subject",
+        "kind",
+        "points",
+        "penalty",
+        "pages",
+        "shared",
+    )
+    return dict(
+        **a, now=now(), questions=[{k: BANK[id][k] for k in fields} for id in a["ids"]]
+    )
+
+
+@app.get("/api/media/<id>/<qid>/<kind>")
+def media(id, qid, kind):
+    a = get(id)
+    if qid not in a["ids"] or kind not in ("q", "s", "views"):
+        abort(404)
+    if kind == "views":
+        path = DATA / "views" / (qid + ".json")
+        if not path.exists():
+            abort(404)
+        return send_file(
+            path, mimetype="application/json", conditional=False, etag=False
+        )
+    if kind == "s" and (not a.get("finish") or not BANK[qid]["solution"]):
+        abort(403)
+    return send_file(
+        DATA / "bank" / (qid + ("-s" if kind == "s" else "") + ".png"),
+        conditional=False,
+        etag=False,
+    )
+
+
+@app.post("/api/analysis/<exam>")
+def analysis(exam):
+    if exam not in ["Main", "Advanced"]:
+        abort(400)
+    payload = {
+        "exam": exam,
+        "learner": profile(PAPERS, history(), attempts(), BANK)[exam],
+    }
+    if not request.json.get("confirm"):
+        return payload
+    if request.json["confirm"] != payload:
+        abort(409, "Stats changed. Review the data again.")
+    advice = ask(
+        "You coach JEE students. Rows are chronological [marks, maximum, Physics, Chemistry, Mathematics, percentile]. Each subject has 1/3 of the maximum. Compare consistency, the last 3 versus first 3 normalized scores, and relative percentile vs raw marks. Give one testable hypothesis, three specific drills with timing, and a 7-day plan. Do not invent question histories, topics or future ranks. Use fewer than 300 words, plain text.",
+        payload,
+    )
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        pref = prefs()
+        pref.setdefault("advice", {})[exam] = advice
+        c.execute(
+            "INSERT OR REPLACE INTO prefs VALUES(?,?)", (g.email, json.dumps(pref))
+        )
+    return {"coach": advice}
+
+
+@app.post("/api/coach/<id>")
+def coach(id):
+    a = get(id)
+    if not a.get("finish"):
+        abort(403)
+    report = a["report"]
+    payload = {
+        "history": profile(PAPERS, history(), attempts(), BANK)[a["exam"]],
+        "exam": a["exam"],
+        "mode": a["mode"],
+        "score": report["score"],
+        "maximum": report["maximum"],
+        "elapsed": report["elapsed"],
+        "active": report["active"],
+        "switches": report["switches"],
+        "items": [
+            [
+                i + 1,
+                BANK[r["id"]]["subject"],
+                BANK[r["id"]]["kind"],
+                r["status"],
+                r["marks"],
+                round(r["seconds"]),
+                len(r["orders"]),
+                r["delta"],
+            ]
+            for i, r in enumerate(report["rows"])
+        ],
+    }
+    if not request.json.get("confirm"):
+        return payload
+    if request.json["confirm"] != payload:
+        abort(409, "Stats changed. Review the new data first.")
+    advice = ask(
+        "You are a practical JEE coach. Interpret items as number, subject, format, result, marks, seconds, visits, revisit gain. Use actual evidence only. Give 3 prioritized actions with numbers, a 7-day drill plan and one stop-loss rule. No invented topics, ranks, or guarantees. Plain text under 300 words.",
+        payload,
+    )
+    with db():
+        a["coach"] = advice
+        put(a)
+    return {"coach": advice}
+
+
+if __name__ == "__main__":
+    from waitress import serve
+
+    serve(app, host="0.0.0.0", port=3000, threads=8)

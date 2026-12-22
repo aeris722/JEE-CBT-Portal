@@ -1,0 +1,486 @@
+import sqlite3
+
+import pytest
+from werkzeug.security import generate_password_hash
+
+import app as web
+from engine import grade
+
+
+def post(c, path, **body):
+    return c.post("/api/" + path, json=body, headers={"X-Orbit": "1"})
+
+
+@pytest.fixture
+def clients(tmp_path, monkeypatch):
+    monkeypatch.setattr(web, "DB", tmp_path / "test.db")
+    web.init()
+
+    def login(mail, owner):
+        with sqlite3.connect(web.DB) as db:
+            db.execute(
+                "INSERT INTO users VALUES(?,?,?)",
+                (mail, generate_password_hash("test-only"), owner),
+            )
+        c = web.app.test_client()
+        assert post(c, "login", email=mail, password="test-only").status_code == 200
+        return c
+
+    return login("a@example.org", 1), login("b@example.org", 0)
+
+
+def begin(c, p, subject="All"):
+    prep = post(c, "prepare", paper=p["id"], subject=subject)
+    assert prep.status_code == 200, prep.json
+    id = post(c, "start", draft=prep.json["draft"], ack=True).json["id"]
+    return c.get("/api/attempt/" + id).json
+
+
+def state(a, answers):
+    return {
+        "current": a["ids"][0],
+        "answers": answers,
+        "pending": {},
+        "review": a["ids"][:1],
+        "visits": [],
+    }
+
+
+def test_all_papers(clients):
+    c, b = clients
+    assert not b.get("/api/home").json["history"]
+    assert len(c.get("/api/home").json["history"]) == len(web.PAPERS)
+    for p in web.PAPERS:
+        a = begin(c, p)
+        path = "attempt/" + a["id"]
+        assert len(a["questions"]) == p["count"]
+        assert all(
+            not {"key", "solution", "issues", "challenge"} & q.keys()
+            for q in a["questions"]
+        )
+        m = "/api/media/" + a["id"] + "/" + a["ids"][0] + "/"
+        assert (
+            c.get(m + "q").data.startswith(b"\x89PNG")
+            and c.get(m + "s").status_code == 403
+        )
+        assert b.get(m + "q").status_code == b.get("/api/" + path).status_code == 404
+        answers = {
+            q["id"]: q["key"]
+            .split("..")[0]
+            .split("|")[0]
+            .replace(",", "")
+            .removesuffix(".00")
+            for q in p["items"]
+        }
+        s = state(a, answers)
+        assert post(c, path, revision=0, state=s).json["revision"] == 1
+        assert post(c, path, revision=0, state=s).status_code == 409
+        assert c.get("/api/" + path).json["state"] == s
+        res = post(c, path, state=s, revision=1, submit=True).json["report"]
+        assert res["score"] == res["maximum"] == p["maximum"]
+        assert c.get(m + "s").status_code == 200 and b.get(m + "s").status_code == 404
+        assert post(b, path, revision=1, state=s, submit=True).status_code == 404
+        assert not b.get("/api/home").json["attempts"]
+        for subject in web.SUBJECTS:
+            drill = begin(c, p, subject)
+            assert drill["id"] != a["id"]
+            assert drill["mode"] == "Subject" and drill["minutes"] == 60
+            subset = {
+                q["id"]: answers[q["id"]] for q in p["items"] if q["subject"] == subject
+            }
+            assert drill["ids"] == list(subset)
+            response = post(
+                c,
+                "attempt/" + drill["id"],
+                revision=0,
+                state=state(drill, subset),
+                submit=True,
+            )
+            assert response.status_code == 200
+            result = response.json["report"]
+            assert result["maximum"] == result["score"] == p["maximum"] // 3
+            assert all(row["status"] == "correct" for row in result["rows"])
+
+
+def test_deadline(clients, monkeypatch):
+    c, _ = clients
+    a = begin(c, web.PAPERS[0], "Chemistry")
+    assert a["minutes"] == 60
+    monkeypatch.setattr(web, "now", lambda: a["deadline"] + 1)
+    r = post(
+        c,
+        "attempt/" + a["id"],
+        state=state(a, {a["ids"][0]: "A"}),
+        revision=0,
+        submit=True,
+    ).json
+    assert (
+        r["finish"] == a["deadline"]
+        and r["report"]["score"] == 0
+        and r["report"]["maximum"] == 100
+    )
+
+
+def test_rules():
+    q = {"key": "A,B,C", "kind": "multiple", "points": 4, "penalty": -2}
+    assert [grade(q, v)[1] for v in ("", "A", "AB", "ACD", "ABC")] == [0, 1, 2, -2, 4]
+    q.update(key="2.44..2.45", kind="numeric")
+    assert grade(q, "2.445")[1] == 4 and grade(q, "2.46")[1] == -2
+    q.update(key="6.33|6.34")
+    assert grade(q, "6.335")[1] == -2
+    q.update(issues=["dispute"])
+    assert grade(q, "1")[0] == "ungraded"
+
+
+def test_custom_pools(clients):
+    c, other = clients
+    p = web.PAPERS[0]
+
+    def custom(pool, count, client=c, ai=False):
+        return post(
+            client,
+            "prepare",
+            exam=p["exam"],
+            subject="All",
+            minutes=15,
+            count=count,
+            pool=pool,
+            ai=ai,
+        )
+
+    assert custom("mistakes", 1).status_code == 400
+    a = begin(c, p, "Mathematics")
+    qid = a["ids"][0]
+    wrong = next(v for v in "ABCD" if v != web.BANK[qid]["key"])
+    st = state(a, {qid: wrong})
+    st["visits"] = [
+        {"id": qid, "time": 0, "at": 0, "changes": 1, "answer": web.BANK[qid]["key"]},
+        {"id": qid, "time": 0, "at": 0, "changes": 1, "answer": wrong},
+    ]
+    report = post(c, "attempt/" + a["id"], revision=0, state=st, submit=True).json[
+        "report"
+    ]
+    assert report["score"] == -1 and report["rows"][0]["delta"] == -5
+    assert custom("mistakes", 1, other).status_code == 400
+    for pool, count in [
+        ("mistakes", 1),
+        ("skipped", 24),
+        ("unattempted", 75),
+        ("all", 30),
+    ]:
+        d = custom(pool, count).json["draft"]
+        assert post(other, "start", draft=d, ack=True).status_code == 404
+        id = post(c, "start", draft=d, ack=True).json["id"]
+        test = c.get("/api/attempt/" + id).json
+        assert len(set(test["ids"])) == count
+        if pool == "mistakes":
+            assert test["ids"] == [qid]
+        if pool in ["skipped", "unattempted"]:
+            assert qid not in test["ids"]
+        if pool == "all":
+            assert sum(q["kind"] == "single" for q in test["questions"]) == 24
+            assert all(
+                sum(q["subject"] == s for q in test["questions"]) == 10
+                for s in web.SUBJECTS
+            )
+    assert post(other, "coach/" + a["id"]).status_code == 404
+
+
+def test_provider_boundary(clients, monkeypatch):
+    import json
+
+    c, b = clients
+
+    def plan():
+        return post(
+            c,
+            "prepare",
+            exam="Advanced",
+            subject="All",
+            count=18,
+            minutes=45,
+            pool="all",
+            ai=True,
+        ).json
+
+    config = plan()
+    assert post(b, "balance", draft=config["draft"]).status_code == 404
+    assert post(c, "balance", draft=config["draft"]).status_code == 400
+    assert post(c, "balance", draft=config["draft"], apiKey="bad").status_code == 400
+
+    def stub(prompt, payload):
+        assert "@" not in str(payload) and "key" not in str(payload)
+        if "groups" not in payload:
+            return "Three study suggestions"
+        return json.dumps(
+            [
+                i
+                for group in payload["groups"]
+                for i, d in group["candidates"][: group["take"]]
+            ]
+        )
+
+    monkeypatch.setattr(web, "ask", stub)
+    d = post(c, "balance", draft=config["draft"]).json["draft"]
+    id = post(c, "start", draft=d, ack=True).json["id"]
+    path = "attempt/" + id
+    a = c.get("/api/" + path).json
+    assert len(set(a["ids"])) == 18
+    assert post(c, "coach/" + id).status_code == 403
+    post(c, path, submit=True, state=state(a, {}), revision=0)
+    payload = post(c, "coach/" + id).json
+    assert post(c, "coach/" + id, confirm={"changed": True}).status_code == 409
+    assert (
+        post(c, "coach/" + id, confirm=payload).json["coach"]
+        == "Three study suggestions"
+    )
+    assert c.get("/api/" + path).json["coach"] == "Three study suggestions"
+    monkeypatch.setattr(web, "ask", lambda *args: "[]")
+    assert post(c, "balance", draft=config["draft"]).status_code == 400
+
+
+def test_private_link_through_proxy(clients, monkeypatch):
+    public = "https://orbit.example.org"
+    backend = "http://127.0.0.1:3000"
+    monkeypatch.setitem(web.app.config, "PUBLIC_ORIGIN", public)
+    c = web.app.test_client()
+    headers = {"X-Orbit": "1", "Origin": public, "Sec-Fetch-Site": "same-origin"}
+    account = {"email": "a@example.org", "password": "test-only"}
+
+    def login(body=account, **overrides):
+        return c.post(
+            "/api/login", base_url=backend, json=body, headers=headers | overrides
+        )
+
+    for other in ["null", backend, "http://orbit.example.org", public + ".invalid"]:
+        rejected = login(Origin=other, **{"X-Forwarded-Host": "orbit.example.org"})
+        assert rejected.status_code == 403
+        assert "Set-Cookie" not in rejected.headers
+    assert login(**{"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert login(**{"X-Orbit": ""}).status_code == 403
+    assert login(account | {"password": "incorrect"}).status_code == 401
+    assert c.get("/api/home", base_url=backend).status_code == 401
+    signed_in = login()
+    assert signed_in.status_code == 200
+    cookie = signed_in.headers["Set-Cookie"]
+    assert all(flag in cookie for flag in ["Secure", "HttpOnly", "SameSite=Lax"])
+    assert c.get("/api/home", base_url=backend).json["history"]
+    assert (
+        c.post("/api/logout", base_url=backend, headers=headers, json={}).status_code
+        == 200
+    )
+    assert c.get("/api/home", base_url=backend).status_code == 401
+
+
+def test_direct_login_without_proxy(clients, monkeypatch):
+    monkeypatch.setitem(web.app.config, "PUBLIC_ORIGIN", None)
+    c = web.app.test_client()
+    headers = {"X-Orbit": "1", "Origin": "http://localhost"}
+    data = {"email": "b@example.org", "password": "test-only"}
+    result = c.post("/api/login", headers=headers, json=data)
+    assert result.status_code == 200 and "Secure" not in result.headers["Set-Cookie"]
+    headers["Origin"] = "https://example.org"
+    assert c.post("/api/login", headers=headers, json=data).status_code == 403
+
+
+def test_locked_down():
+    c = web.app.test_client()
+    for url in ["/api/home", "/api/attempt/1", "/api/media/a/b/q", "/api/media/a/b/s"]:
+        assert c.get(url).status_code == 401
+    for path in [
+        "/.private/history.json",
+        "/.private/owner-access.txt",
+        "/static/../.private/papers.json",
+        "/app.py",
+    ]:
+        assert c.get(path).status_code == 404
+    assert c.post("/api/start", json={}).status_code == 403
+    assert post(c, "start").status_code == 401
+    assert post(c, "exchange", code="no-session").status_code == 403
+
+
+def test_personalization(clients):
+    owner, guest = clients
+    for exam in ["Main", "Advanced"]:
+        a = owner.get("/api/home").json["profile"][exam]
+        b = guest.get("/api/home").json["profile"][exam]
+        assert len(a["historical_rows_total_max_P_C_M_percentile"]) == 11
+        assert a["subjects"]["Physics"]["model"]["n"] == 11
+        assert not b["subjects"]["Physics"]["model"]
+        assert not b["historical_rows_total_max_P_C_M_percentile"]
+    p = web.PAPERS[0]["id"]
+    post(owner, "preferences", id=p, status="Done")
+    assert not guest.get("/api/home").json["prefs"]["status"]
+
+
+def test_retention_schedule():
+    from engine import review_queue
+
+    def record(day, status):
+        return {
+            "finish": day * 86400,
+            "report": {"rows": [{"id": "q", "status": status}]},
+        }
+
+    a = [record(1, "wrong"), record(1, "correct")]
+    assert not review_queue(a, 86400)["q"]["ready"]
+    assert review_queue(a, 86400 * 2)["q"]["ready"]
+    a.append(record(2, "correct"))
+    assert review_queue(a, 86400 * 3)["q"]["due"] == 86400 * 5
+    a.extend([record(5, "correct"), record(12, "correct"), record(26, "correct")])
+    assert review_queue(a, 86400 * 26) == {}
+    assert review_queue(a + [record(27, "partial")], 86400 * 27)["q"]["stage"] == 0
+
+
+def test_coach_history(clients, monkeypatch):
+    c, b = clients
+    payload = post(c, "analysis/Main").json
+    assert len(payload["learner"]["historical_rows_total_max_P_C_M_percentile"]) == 11
+    assert not post(b, "analysis/Main").json["learner"][
+        "historical_rows_total_max_P_C_M_percentile"
+    ]
+    assert post(c, "analysis/Main", confirm=payload).status_code == 400
+    assert post(b, "analysis/Main", confirm=payload).status_code == 409
+    monkeypatch.setattr(web, "ask", lambda prompt, data: "Your plan")
+    assert post(c, "analysis/Main", confirm=payload).json["coach"] == "Your plan"
+    assert c.get("/api/home").json["prefs"]["advice"]["Main"] == "Your plan"
+    assert "advice" not in b.get("/api/home").json["prefs"]
+
+
+def test_google_account_boundary(clients, monkeypatch):
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+
+    monkeypatch.setattr(web, "SSO", True)
+    monkeypatch.setattr(web, "SUPA", "https://example.supabase.co")
+    client = web.app.test_client()
+    for address, verified, result in [
+        ("other@example.org", True, 403),
+        ("a@example.org", False, 403),
+        ("a@example.org", True, 403),
+        ("b@example.org", True, 200),
+    ]:
+        params = parse_qs(urlsplit(post(client, "google").json["url"]).query)
+        assert params["provider"] == ["google"]
+
+        def exchange(
+            url,
+            headers,
+            json,
+            timeout,
+            params=params,
+            address=address,
+            verified=verified,
+        ):
+            proof = (
+                base64.urlsafe_b64encode(
+                    hashlib.sha256(json["code_verifier"].encode()).digest()
+                )
+                .decode()
+                .rstrip("=")
+            )
+            assert params["code_challenge"] == [proof]
+
+            class Response:
+                ok = True
+
+                def json(self):
+                    return {
+                        "user": {
+                            "email": address,
+                            "email_confirmed_at": "today",
+                            "app_metadata": {"provider": "google"},
+                            "identities": [
+                                {
+                                    "provider": "google",
+                                    "identity_data": {
+                                        "email": address,
+                                        "email_verified": verified,
+                                    },
+                                }
+                            ],
+                        }
+                    }
+
+            return Response()
+
+        monkeypatch.setattr(web.requests, "post", exchange)
+        assert post(client, "exchange", code="one-time").status_code == result
+        assert post(client, "exchange", code="one-time").status_code == 403
+    assert client.get("/api/home").json["history"] == {}
+
+
+def test_registration_and_sync(clients, monkeypatch):
+    owner, guest = clients
+    new = web.app.test_client()
+    email = "candidate12@gmail.com"
+    assert post(guest, "invite", email=email).status_code == 403
+    assert post(owner, "invite", email="a@example.org").status_code == 400
+    invitation = post(owner, "invite", email=email).json["invite"]
+    credentials = {"email": email, "password": "personal-test-code"}
+    assert (
+        post(
+            new,
+            "register",
+            email="a@example.org",
+            password="replacement-code",
+            invite=invitation,
+        ).status_code
+        == 403
+    )
+    assert post(new, "register", **credentials, invite=invitation).status_code == 200
+    assert post(new, "register", **credentials, invite=invitation).status_code == 403
+    assert post(owner, "invite", email=email).status_code == 409
+    assert (
+        post(
+            new,
+            "preferences",
+            id="account",
+            name="Tester",
+            picture="data:text/plain,bad",
+        ).status_code
+        == 400
+    )
+    assert (
+        post(new, "preferences", id="account", name="Tester", owner=True).status_code
+        == 200
+    )
+    other_device = web.app.test_client()
+    assert post(other_device, "login", **credentials).status_code == 200
+    data = other_device.get("/api/home").json
+    assert (
+        data["prefs"]["name"] == "Tester" and not data["owner"] and not data["history"]
+    )
+    assert not owner.get("/api/home").json["prefs"].get("name")
+    paper = web.PAPERS[0]["id"]
+    ranks = {"id": paper, "ranks": [None, 1, 2, 3]}
+    assert post(guest, "preferences", **ranks).status_code == 403
+    assert post(owner, "preferences", **ranks).status_code == 200
+    assert not new.get("/api/home").json["prefs"].get("ranks")
+    inv = post(owner, "invite", email="candidate34@gmail.com").json["invite"]
+    t = web.now()
+    monkeypatch.setattr(web, "now", lambda: t + 86401)
+    assert (
+        post(
+            new,
+            "register",
+            email="candidate34@gmail.com",
+            password="long-test-code",
+            invite=inv,
+        ).status_code
+        == 403
+    )
+
+
+def test_separate_images(clients):
+    owner, guest = clients
+    a = begin(owner, web.PAPERS[0])
+    for q in a["questions"]:
+        path = f"/api/media/{a['id']}/{q['id']}/views"
+        assert guest.get(path).status_code == 404
+        images = owner.get(path).json
+        assert len(images) == (5 if q["kind"] in ("single", "multiple") else 1)
+        assert all(
+            w > 0 and h > 0 and data.startswith("iVBOR") for w, h, data in images
+        )
