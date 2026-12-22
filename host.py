@@ -18,26 +18,56 @@ CHUNK = 4 * 1024 * 1024
 MAX_PACKAGE = 450 * 1024 * 1024
 
 
+def railway_pending(actions):
+    # No installation, login or data routes until the deployment is configured.
+    service = Flask("lakshya_pending", static_folder=None)
+    message = "Lakshya setup is pending. " + " ".join(actions)
+    print(message, flush=True)
+
+    @service.get("/")
+    def index():
+        return service.response_class(message, mimetype="text/plain")
+
+    @service.get("/healthz")
+    def health():
+        return {"ready": False, "configurationPending": True}
+
+    return service
+
+
 def configure_railway():
     # Railway injects these variables for the attached volume and public domain.
     # Never fall back to container-local storage for accounts or test results.
-    if os.getenv("RAILWAY_VOLUME_MOUNT_PATH") != "/data" or not Path("/data").is_dir():
-        raise RuntimeError("Attach a Railway volume at /data before deploying.")
+    actions = []
+    mounted = (
+        os.getenv("RAILWAY_VOLUME_MOUNT_PATH") == "/data" and Path("/data").is_dir()
+    )
+    if not mounted:
+        actions.append("Attach a Railway volume at /data.")
     domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "")
     if not re.fullmatch(r"[a-zA-Z0-9.-]+", domain):
-        raise RuntimeError("Generate a Railway public domain before deploying.")
+        actions.append("Generate a public domain in Railway Networking.")
     base = Path("/data/lakshya")
     if os.getuid() == 0:
         # The volume starts root-owned. Only prepare our own directory as root.
-        base.mkdir(mode=0o700, exist_ok=True)
-        if base.is_symlink():
-            raise RuntimeError("Invalid data directory.")
-        os.chown(base, 1000, 1000)
+        if mounted:
+            base.mkdir(mode=0o700, exist_ok=True)
+            if base.is_symlink():
+                raise RuntimeError("Invalid data directory.")
+            os.chown(base, 1000, 1000)
         os.setgroups([])
         os.setgid(1000)
         os.setuid(1000)
-    if not os.access(base, os.W_OK | os.X_OK):
-        raise RuntimeError("Set RAILWAY_RUN_UID=0 to initialize the Railway volume.")
+    if mounted and not os.access(base, os.W_OK | os.X_OK):
+        actions.append("Set RAILWAY_RUN_UID=0 to initialize the volume.")
+    installed = mounted and (base / "learners" / "papers.json").is_file()
+    if not installed and not all(
+        os.getenv(k)
+        for k in ("LAKSHYA_ADMIN_EMAIL", "LAKSHYA_ADMIN_CODE", "LAKSHYA_TRANSFER_KEY")
+    ):
+        actions.append("Add the private setup variables in Railway.")
+    if actions:
+        return railway_pending(actions)
     os.environ["LAKSHYA_DATA_DIR"] = str(base / "learners")
     os.environ["LAKSHYA_ORIGIN"] = "https://" + domain
 
@@ -56,7 +86,12 @@ def bank_paths(papers):
     return paths
 
 
-def install(archive, target, email, password):
+def admin_proof(key, challenge, email):
+    message = f"lakshya-owner:{challenge}:{email}".encode()
+    return hmac.digest(key.encode(), message, "sha256").hex()
+
+
+def install(archive, target, email, password, history):
     # Build the new volume next to its final path, then publish atomically.
     if target.exists():
         raise FileExistsError("Refusing to overwrite a workspace")
@@ -70,6 +105,8 @@ def install(archive, target, email, password):
             ):
                 raise ValueError("Bank is too large")
             papers = json.loads(z.read("papers.json"))
+            if history and set(history) != {p["id"] for p in papers}:
+                raise ValueError("Results do not match the imported papers.")
             paths = bank_paths(papers)
             if (
                 not papers
@@ -81,7 +118,7 @@ def install(archive, target, email, password):
                 dest = stage / name
                 dest.parent.mkdir(exist_ok=True)
                 dest.write_bytes(z.read(name))
-        (stage / "history.json").write_text("{}")
+        (stage / "history.json").write_text(json.dumps(history))
         with sqlite3.connect(stage / "orbit.sqlite") as c:
             c.execute(
                 "CREATE TABLE users(email TEXT PRIMARY KEY,password TEXT,owner INT NOT NULL DEFAULT 0)"
@@ -126,7 +163,10 @@ def setup_site(target, key, email, password):
         challenge = request.headers.get("X-Lakshya-Challenge", "")
         if not re.fullmatch(r"[a-f0-9]{64}", challenge) or target.exists():
             abort(404)
-        return {"proof": hmac.digest(key.encode(), challenge.encode(), "sha256").hex()}
+        return {
+            "proof": hmac.digest(key.encode(), challenge.encode(), "sha256").hex(),
+            "owner": admin_proof(key, challenge, email),
+        }
 
     @service.before_request
     def verify():
@@ -154,6 +194,14 @@ def setup_site(target, key, email, password):
 
     @service.post("/setup/finish")
     def finish():
+        history = {}
+        if request.get_data():
+            payload = request.get_json()
+            if not isinstance(payload, dict) or payload.get("owner") != email:
+                abort(403)
+            history = payload.get("history")
+            if not isinstance(history, dict) or not history:
+                abort(400)
         with installing:
             if target.exists() or not archive.seek(0, os.SEEK_END):
                 abort(409)
@@ -164,7 +212,7 @@ def setup_site(target, key, email, password):
             if sha.hexdigest() != request.headers.get("X-Lakshya-Digest"):
                 abort(400)
             try:
-                install(archive, target, email, password)
+                install(archive, target, email, password, history)
             except (zipfile.BadZipFile, ValueError, KeyError, TypeError):
                 abort(400)
             archive.close()
@@ -175,7 +223,9 @@ def setup_site(target, key, email, password):
 
 def create_service():
     if os.getenv("RAILWAY_PROJECT_ID"):
-        configure_railway()
+        pending = configure_railway()
+        if pending is not None:
+            return pending
     target = Path(
         os.getenv("LAKSHYA_DATA_DIR", Path(__file__).resolve().parent / ".private")
     )

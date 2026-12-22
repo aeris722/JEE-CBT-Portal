@@ -10,7 +10,7 @@ from pathlib import Path
 
 import requests
 
-from publish_bank import DATA, send
+from publish_bank import DATA, owner_results, send
 
 ORIGIN = "https://learners.example.org"
 
@@ -36,7 +36,9 @@ def docker(*args, env=None):
 
 def run(temp, railway=False):
     secret, code, guest_code = (secrets.token_urlsafe(40) for _ in range(3))
-    admin = "admin@example.org"
+    results = owner_results(DATA)
+    admin = results["owner"] if railway else "admin@example.org"
+    history = results["history"] if railway else {}
     guest = "guest8374@gmail.com"
     env = {
         "LAKSHYA_ADMIN_CODE": code,
@@ -111,12 +113,21 @@ def run(temp, railway=False):
             pass
         else:
             raise AssertionError("Rejected proof required")
-        send(ORIGIN, secret, session=site)
+        if not railway:
+            try:
+                send(ORIGIN, secret, session=site, with_owner_history=True)
+            except ValueError as error:
+                assert "does not match the owner" in str(error)
+            else:
+                raise AssertionError(
+                    "A different administrator must not receive results."
+                )
+        send(ORIGIN, secret, session=site, with_owner_history=railway)
         if railway:
             size = sum(p.stat().st_blocks * 512 for p in temp.rglob("*"))
             assert size < 500_000_000
             print(f"Persistent volume use after install: {size:,} bytes")
-        assert (target / "history.json").read_text() == "{}"
+        assert (target / "history.json").is_file()
         assert not (target / "owner-access.txt").exists()
         assert not (target / "transfer-key.txt").exists()
         assert (target / "secret").read_bytes() != (DATA / "secret").read_bytes()
@@ -141,7 +152,9 @@ def run(temp, railway=False):
 
         login(site, admin, code)
         h = site.get(ORIGIN + "/api/home").json()
-        assert h["owner"] and not h["history"] and len(h["papers"]) == 22
+        assert h["owner"] and h["history"] == history and len(h["papers"]) == 22
+        if railway:
+            assert len(h["history"]) == 22
         link = post(site, "invite", email=guest).json()["invite"]
         person = Loopback(site.url)
         assert post(
@@ -181,7 +194,9 @@ def run(temp, railway=False):
         person = Loopback(site.url)
         login(person, guest, guest_code)
         assert person.get(route).ok
+        assert not person.get(ORIGIN + "/api/home").json()["history"]
         login(site, admin, code)
+        assert site.get(ORIGIN + "/api/home").json()["history"] == history
         assert post(site, "access", operation="pause", email=guest).ok
         assert person.get(route).status_code == 401
         print(

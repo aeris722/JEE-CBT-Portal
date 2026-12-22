@@ -1,4 +1,4 @@
-"""Initialize an approved HTTPS learner site without exporting the owner's data."""
+"""Initialize a learner site. An owner can opt in to importing their results."""
 
 import argparse
 import hashlib
@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import tempfile
 import time
 import zipfile
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import requests
 
-from host import CHUNK, bank_paths
+from host import CHUNK, admin_proof, bank_paths
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / ".private"
@@ -43,7 +44,28 @@ def pack(data, archive):
             z.write(f, name)
 
 
-def send(base, secret, data=DATA, session=None):
+def owner_results(data):
+    with sqlite3.connect(
+        (data / "orbit.sqlite").resolve().as_uri() + "?mode=ro", uri=True
+    ) as db:
+        owners = db.execute("SELECT email FROM users WHERE owner=1").fetchall()
+    db.close()
+    if len(owners) != 1:
+        raise ValueError("A single local owner is required to transfer results.")
+    results = json.loads((data / "history.json").read_text())
+    papers = json.loads((data / "papers.json").read_text())
+    if not results or set(results) != {p["id"] for p in papers}:
+        raise ValueError("Results do not match the local papers.")
+    fields = ("score", "maximum", "subjects", "rank", "air", "percentile", "kind")
+    return {
+        "owner": owners[0][0].strip().lower(),
+        "history": {
+            k: {field: row[field] for field in fields} for k, row in results.items()
+        },
+    }
+
+
+def send(base, secret, data=DATA, session=None, *, with_owner_history=False):
     if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?", base):
         raise ValueError("Supply an HTTPS origin without a path")
     s = session or requests.Session()
@@ -61,6 +83,14 @@ def send(base, secret, data=DATA, session=None):
         raise ValueError(
             "Host did not prove it has the activation key. No bank data sent."
         )
+    payload = None
+    if with_owner_history:
+        payload = owner_results(data)
+        if not hmac.compare_digest(
+            admin_proof(secret, challenge, payload["owner"]),
+            result.json().get("owner", ""),
+        ):
+            raise ValueError("Administrator does not match the owner. No data sent.")
     headers = {"Authorization": "Bearer " + secret}
     with tempfile.TemporaryFile() as f:
         pack(data, f)
@@ -81,7 +111,11 @@ def send(base, secret, data=DATA, session=None):
             digest.update(chunk)
         headers["X-Lakshya-Digest"] = digest.hexdigest()
         r = s.post(
-            base + "/setup/finish", headers=headers, timeout=120, allow_redirects=False
+            base + "/setup/finish",
+            headers=headers,
+            json=payload,
+            timeout=120,
+            allow_redirects=False,
         )
         if r.status_code != 200 or not r.json().get("ready"):
             raise RuntimeError("Could not initialize the learner site.")
@@ -104,9 +138,18 @@ if __name__ == "__main__":
     parser.add_argument(
         "--send", help="Approved shared HTTPS origin. Omit to prepare the one-time key."
     )
+    parser.add_argument(
+        "--with-owner-history",
+        action="store_true",
+        help="Import score history only when the site administrator matches the local owner.",
+    )
     args = parser.parse_args()
     if args.send:
-        send(args.send.rstrip("/"), TRANSFER.read_text().strip())
+        send(
+            args.send.rstrip("/"),
+            TRANSFER.read_text().strip(),
+            with_owner_history=args.with_owner_history,
+        )
         TRANSFER.unlink()
     else:
         prepare()
