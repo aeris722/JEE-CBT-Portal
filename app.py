@@ -173,16 +173,16 @@ def origin():
 def guard():
     if request.method == "POST":
         if request.headers.get("Sec-Fetch-Site") == "cross-site":
-            abort(403, "Open Kepler directly in a new tab before trying again.")
+            abort(403, "Open Lakshya directly in a new tab before trying again.")
         if not request.is_json or request.headers.get("X-Orbit") != "1":
             abort(
                 403,
-                "Kepler could not verify the request. Refresh the page and try again.",
+                "Lakshya could not verify the request. Refresh the page and try again.",
             )
         if "Origin" in request.headers and request.headers["Origin"] != origin():
             abort(
                 403,
-                "This page address does not match Kepler’s private link. Reopen the private link.",
+                "This page address does not match Lakshya’s private link. Reopen the private link.",
             )
         if not isinstance(request.json, dict):
             abort(400)
@@ -577,36 +577,71 @@ def home():
     }
 
 
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+GEMINI_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+
+
 def ask(prompt, payload):
-    key = request.json.get("apiKey", "").strip()
-    if not re.fullmatch(r"sk-[a-zA-Z0-9_-]{18,512}", key):
-        abort(400, "Enter a valid OpenAI API key or use local mode.")
+    raw = request.json.get("apiKey")
+    key = raw.strip() if isinstance(raw, str) else ""
+    if not re.fullmatch(r"(?:AIza[A-Za-z0-9_-]{35}|AQ[A-Za-z0-9._-]{30,510})", key):
+        abort(
+            400, "Enter a valid Gemini API key from Google AI Studio or use local mode."
+        )
+    generation = {"maxOutputTokens": 4096}
+    if "groups" in payload:
+        generation.update(
+            responseMimeType="application/json",
+            responseSchema={"type": "ARRAY", "items": {"type": "INTEGER"}},
+        )
     try:
         resp = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={"Authorization": "Bearer " + key},
+            GEMINI_URL,
+            headers={"x-goog-api-key": key},
             json={
-                "model": "gpt-4.1-mini",
-                "store": False,
-                "messages": [
-                    {"role": "system", "content": prompt},
-                    {"role": "user", "content": json.dumps(payload)},
+                "systemInstruction": {"parts": [{"text": prompt}]},
+                "contents": [
+                    {"role": "user", "parts": [{"text": json.dumps(payload)}]}
                 ],
+                "generationConfig": generation,
             },
-            timeout=40,
+            timeout=(5, 45),
             allow_redirects=False,
         )
-        if resp.status_code in [401, 403]:
+        if resp.status_code in [400, 401, 403]:
             abort(
-                400, "Provider denied access. Check your API key or network settings."
+                400,
+                "Gemini rejected this request. Check the API key and its model access in Google AI Studio.",
             )
+        if resp.status_code == 429:
+            abort(429, "Gemini quota reached. Retry later or use local practice.")
         if resp.status_code != 200:
-            abort(502, "Provider unavailable. Retry later or use local mode.")
-        return resp.json()["choices"][0]["message"]["content"][:12000]
-    except (requests.RequestException, KeyError, ValueError, IndexError, TypeError):
+            abort(502, "Gemini is unavailable. Retry later or use local mode.")
+        candidate = resp.json()["candidates"][0]
+        if candidate.get("finishReason") != "STOP":
+            abort(
+                502,
+                "Gemini did not return a complete response. Try again or use local mode.",
+            )
+        answer = "".join(
+            part["text"]
+            for part in candidate["content"]["parts"]
+            if not part.get("thought") and isinstance(part.get("text"), str)
+        ).strip()
+        if not answer or key in answer:
+            abort(502, "Gemini did not return a usable response.")
+        return answer[:12000]
+    except (
+        requests.RequestException,
+        KeyError,
+        ValueError,
+        IndexError,
+        TypeError,
+        AttributeError,
+    ):
         abort(
             502,
-            "Could not reach the AI provider. Local practice and reports are available.",
+            "Gemini is unavailable. Local practice and reports are available.",
         )
 
 
@@ -709,12 +744,18 @@ def balance():
     )
     try:
         picks = json.loads(raw)
-        if not isinstance(picks, list):
+        if (
+            not isinstance(picks, list)
+            or any(type(i) is not int for i in picks)
+            or len(picks) != len(set(picks))
+        ):
             abort(502, "Invalid selection from provider. Retry or use local balancing.")
     except ValueError:
         abort(502, "Invalid choice from provider. Retry or use local balancing.")
     data["ids"] = choose(data["groups"], BANK, picks)
-    data["name"] = "AI practice"
+    if len(data["ids"]) != len(picks):
+        abort(502, "Unexpected Gemini selection. Retry or use local balancing.")
+    data["name"] = "Gemini practice"
     return prepared(data)
 
 

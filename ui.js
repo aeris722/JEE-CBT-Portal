@@ -144,7 +144,7 @@ const opts = (arr, v) =>
 const btn = (label, id, cls = "", ico = "") =>
   `<button type="button" data-do="${id}" class="${cls}">${ico ? icon(ico) : ""}${label}</button>`;
 const brand =
-  '<span class="brand"><img width="36" src="/static/logo.svg" alt="">Kepler <small>JEE</small></span>';
+  '<span class="brand"><img width="36" src="/static/logo.svg" alt="">Lakshya <small>JEE</small></span>';
 const footer =
   '<footer>Unofficial practice workspace <span>·</span> Developer: <a href="https://github.com/aeris722" target="_blank" rel="noreferrer">@aeris722</a></footer>';
 let home,
@@ -244,6 +244,19 @@ function avatar() {
     ? `<img class="avatar" alt="Profile" src="${esc(home.prefs.picture)}">`
     : `<span class="avatar">${initials()}</span>`;
 }
+function geminiField() {
+  return `<div class="geminiField">
+   <div class="row"><label for="geminiKey">Gemini API key</label><a href="https://aistudio.google.com/apikey" rel="noreferrer" target="_blank">Get a key ${icon("arrow-up-right", 14)}</a></div>
+   <div class="keyInput"><input id="geminiKey" type="password" name="apiKey" spellcheck="false" autocomplete="off" autocapitalize="none" required maxlength="512" placeholder="${sessionKey ? "Paste a replacement key" : "Paste your Google AI Studio key"}">
+   <button aria-label="Show API key" type="button" class="bare" data-do="revealKey">${icon("eye")}</button></div>
+  </div>`;
+}
+function validateGeminiKey(value) {
+  const key = value.trim();
+  if (!/^(?:AIza[A-Za-z0-9_-]{35}|AQ[A-Za-z0-9._-]{30,510})$/.test(key))
+    throw Error("Enter a valid Gemini API key from Google AI Studio.");
+  return key;
+}
 function settings() {
   pendingPicture = undefined;
   return (
@@ -258,14 +271,15 @@ function settings() {
  ${btn("Remove picture", "removePic", "bare accent")}
  <label>Display name<input name="name" maxlength="55" placeholder="Practice candidate" value="${esc(home.prefs.name)}"></label>
  <button class="primary full">Save profile</button></form>
- <div class="stack"><form id="keySettings" class="card"><h3>${icon("sparkles")} AI coach</h3>
- <p>Use your OpenAI key for balanced practice and coaching. You can preview each request before sending it.</p>
- <label>OpenAI API key<input type="password" autocomplete="off" name="apiKey" required placeholder="${sessionKey ? "Key active · replace it here" : "sk-…"}"></label>
- <small>Kept in memory for this page only. Refreshing or signing out clears it.</small>
- <div class="actions"><button class="primary">Use for this session</button>${sessionKey ? btn("Forget key", "clearKey") : ""}</div></form>
- <section class="card"><h3>${icon("info")} About Kepler</h3>
+ <div class="stack"><form id="keySettings" class="card">
+ <div class="row"><h3><span class="geminiStar">✦</span>Google Gemini</h3><span class="keyState ${sessionKey ? "ready" : ""}">${sessionKey ? "Key in session" : "Optional"}</span></div>
+ <p>Balance a practice set or get feedback on a report. Review each request before sharing your performance with Gemini.</p>
+ ${geminiField()}
+ <small>${icon("lock-keyhole", 13)} Kept in this page’s memory. Refresh or sign out to clear it.</small>
+ <div class="actions"><button class="primary">${sessionKey ? "Replace key" : "Use for this session"}</button>${sessionKey ? btn("Forget key", "clearKey") : ""}</div></form>
+ <section class="card"><h3>${icon("info")} About Lakshya</h3>
  <p>Independent JEE Main and Advanced practice. This simulator is unaffiliated with NTA, the IITs or ALLEN. Your original scores and practice attempts stay separate.</p>
- <p>Developer contact · <a href="https://github.com/aeris722" target="_blank" rel="noreferrer">@aeris722 on GitHub ↗</a></p></section></div></div>
+ <p>Developer contact · <a href="https://github.com/aeris722" target="_blank" rel="noreferrer">@aeris722 on GitHub ${icon("arrow-up-right", 14)}</a></p></section></div></div>
  ${
    home.owner
      ? `<form class="card" id="invite"><h3>${icon("shield-check")} Invite a learner</h3><p>Each invitation works once for the specified Gmail and expires after 24 hours. Invite only people authorized to use the papers. Your score history stays private.</p>
@@ -465,7 +479,7 @@ function trainingPlan() {
        btn(minutes + " min →", "drill:" + subject + ":" + minutes, "light"),
      ]),
  )}
- <details><summary>How Kepler learns from your performance</summary><p>The local model fits a baseline to ${learner.Physics.model.n} full JEE ${exam} results. It compares four ways of weighting recent papers, using only earlier scores to estimate each later one. Training error is the average absolute difference in percentage points on those comparisons. These small samples describe practice history and cannot predict an exam rank.</p><p>New full papers update the baselines. Saved responses adjust practice difficulty. Time allocation considers your performance relative to your own stronger papers, score variability and practice results. No data leaves Kepler unless you approve an AI request.</p></details><div class="aiText">${esc(home.prefs.advice?.[exam] || "")}</div>${btn("Analyze my history with AI", "historyAI", "light", "sparkles")}</section>`;
+ <details><summary>How Lakshya learns from your performance</summary><p>The local model fits a baseline to ${learner.Physics.model.n} full JEE ${exam} results. It compares four ways of weighting recent papers, using only earlier scores to estimate each later one. Training error is the average absolute difference in percentage points on those comparisons. These small samples describe practice history and cannot predict an exam rank.</p><p>New full papers update the baselines. Saved responses adjust practice difficulty. Time allocation considers your performance relative to your own stronger papers, score variability and practice results. No data leaves Lakshya unless you approve an AI request.</p></details><div class="aiText">${esc(home.prefs.advice?.[exam] || "")}</div>${btn("Analyze my history with Gemini", "historyAI", "light", "sparkles")}</section>`;
 }
 function contextCard(hist) {
   if (hist.length < 2) return "";
@@ -633,7 +647,7 @@ function overview(detail = false) {
           ? "Rank " + last.rank
           : last?.percentile
             ? "Rank unavailable"
-            : "Completed in Kepler",
+            : "Completed in Lakshya",
       ],
     ]) +
     `<div class="mainSplit"><section class="card graph"><div class="row"><h3>${detail ? "Subject trends" : "Score trend"}</h3><small>${detail ? "% of subject maximum" : exam === "Main" ? "Marks / 300" : "% of maximum"}</small></div>${chart(rows.slice(-11), detail)}</section>${focus(rows)}</div>`;
@@ -769,7 +783,7 @@ function practice() {
    d.pool,
  )}</select></label>
  <div class="pair"><label>Questions<input type="number" name="count" min="1" max="225" value="${d.count || 15}" required></label><label>Duration (minutes)<input type="number" name="minutes" min="1" max="540" value="30" required></label></div>
- <label class="inline">${icon("sparkles")} Use AI to balance difficulty<input type="checkbox" name="ai"></label><small>Review the data before sending. Without AI, sampling is randomized across estimated difficulty bands.</small>
+ <label class="inline">${icon("sparkles")} Use Gemini to balance difficulty<input type="checkbox" name="ai"></label><small>Review the data before sending. Without Gemini, sampling is randomized across estimated difficulty bands.</small>
  <button class="primary">Prepare practice ${icon("arrow-right")}</button></form>
  <div><section class="card"><h3>${icon("info")} How selection works</h3><p>Question types follow the selected pattern in proportion to the available pool. Sets draw from multiple papers.</p><p>Difficulty estimates use question length, visual space, passages and format. They are not official ratings.</p><p>Only responses submitted here count for mistakes and skips. Historical reports contain subject totals only.</p></section></div></div>`
   );
@@ -1051,6 +1065,7 @@ async function sync(submit = false) {
 }
 function go(id, refresh = false) {
   accountTime();
+  if (s.current !== id) zoom = 1;
   s.current = id;
   if (!refresh || !s.visits.length) {
     visit = {
@@ -1108,8 +1123,21 @@ function fitQuestion() {
   const pane = $(".qscroll"),
     stage = $(".sheet");
   if (!pane || !stage) return;
-  const w = pane.clientWidth - 24,
-    h = pane.clientHeight - 22;
+  const padding = getComputedStyle(pane);
+  const w =
+      pane.clientWidth -
+      parseFloat(padding.paddingLeft) -
+      parseFloat(padding.paddingRight) -
+      3,
+    h =
+      pane.clientHeight -
+      parseFloat(padding.paddingTop) -
+      parseFloat(padding.paddingBottom) -
+      3;
+  if (w <= 0 || h <= 0) return;
+  // Source scans are 216 dpi. Keep normal type close to 16 CSS pixels on
+  // laptops, leaving room for the palette and the complete answer area.
+  const ceiling = Math.min(0.49, Math.max(0.425, w / 2150));
   const numeric = !!$("#num");
   // Compare stacked, two-column and split layouts at the same source scale.
   // Each image keeps its original aspect ratio, including shared passages.
@@ -1128,7 +1156,7 @@ function fitQuestion() {
   for (const mode of layouts) {
     stage.className = "sheet " + mode;
     let lo = 0,
-      hi = 0.54;
+      hi = ceiling;
     for (let n = 0; n < 8; n++) {
       const mid = (lo + hi) / 2;
       setSize(mid);
@@ -1139,15 +1167,17 @@ function fitQuestion() {
       layout = mode;
       best = lo;
     }
-    if (best > 0.525) break;
+    if (best > ceiling - 0.01) break;
   }
   stage.className = "sheet " + layout;
-  setSize(Math.max(0.12, best));
-  if (layout === "split" && best < 0.51) {
-    // A tall passage should not make its short choices unnecessarily small.
+  setSize(best);
+  if (best < ceiling - 0.01) {
+    // Fit the choices separately. A full-width stem on a phone shouldn't
+    // shrink short mathematical expressions in the remaining vertical space.
     for (const group of [images.slice(1), images.slice(0, 1)]) {
+      if (!group.length) continue;
       let lo = best,
-        hi = 0.54;
+        hi = ceiling;
       const scale = (v) =>
         group.forEach(
           (im) =>
@@ -1160,11 +1190,16 @@ function fitQuestion() {
         if (stage.offsetWidth <= w && stage.offsetHeight <= h) lo = mid;
         else hi = mid;
       }
-      scale(Math.max(0.12, lo));
+      scale(lo);
     }
   }
   for (const im of images)
-    im.style.width = Math.floor(parseFloat(im.style.width) * zoom) + "px";
+    im.style.width =
+      Math.max(1, Math.floor(parseFloat(im.style.width) * zoom)) + "px";
+  const fit = $('[data-do="fit"]');
+  if (fit)
+    fit.textContent = zoom === 1 ? "Fit" : Math.round(zoom * 100) + "% · Fit";
+  if (zoom === 1) pane.scrollTo(0, 0);
 }
 async function renderQuestion(test, q, i) {
   observer?.disconnect();
@@ -1187,6 +1222,11 @@ async function renderQuestion(test, q, i) {
   fitQuestion();
   observer = new ResizeObserver(fitQuestion);
   observer.observe(pane);
+  const sheet = pane.querySelector(".sheet");
+  await Promise.allSettled(
+    [...sheet.querySelectorAll("img")].map((im) => im.decode()),
+  );
+  if (sheet.isConnected) fitQuestion();
 }
 
 function drawExam() {
@@ -1428,7 +1468,7 @@ function reviewPage(data) {
    ],
  ])}
  <div class="triple">${tips.map((v, i) => `<section class="card"><span class="eyebrow">0${i + 1}</span>${v}</section>`).join("")}</div>
- <section class="card"><div class="row"><h3>${icon("sparkles")} Practice coach</h3>${btn(data.coach ? "Refresh analysis" : "Get AI analysis", "coach", "light")}</div><div class="aiText">${esc(data.coach || "Optional · Bring your own OpenAI key. Review the performance data first.")}</div></section>
+ <section class="card"><div class="row"><h3>${icon("sparkles")} Practice coach</h3>${btn(data.coach ? "Refresh analysis" : "Ask Gemini", "coach", "light")}</div><div class="aiText">${esc(data.coach || "Optional · Bring your own Gemini key. Review the performance data first.")}</div></section>
  <section class="card"><h3>Score breakdown</h3>${rowsTable(["Subject / section", "Marks", "Correct", "Partial", "Wrong", "Blank", "Ungraded", "Active", "Revisit Δ"], table)}</section>
  <div class="pair"><section class="card"><h3>Pacing</h3><div class="pace">${bins.join("")}</div>${sub.map((s, i) => `<span class="legend" style="--c:${colors[i]}">${s}</span>`).join("")}
  ${rowsTable(
@@ -1513,10 +1553,10 @@ function detail(i) {
 }
 function aiForm(data, mode) {
   cache = { data, mode };
-  modal(`<h2>${mode === "balance" ? "AI question selection" : "Practice coach"}</h2>
- <p>OpenAI · gpt-4.1-mini. Your request includes aggregate scores and ${mode === "balance" ? "candidate indexes with estimated difficulty" : mode === "history" ? "subject trends, percentiles and practice statistics" : "question-level performance metrics"}. No personal identifiers, question text, responses or keys are sent. Provider charges and retention policies may apply.</p>
+  modal(`<h2>${mode === "balance" ? "Gemini question selection" : "Practice coach"}</h2>
+ <p>Google Gemini · 3.1 Flash-Lite. Your request includes aggregate scores and ${mode === "balance" ? "candidate indexes with estimated difficulty" : mode === "history" ? "subject trends, percentiles and practice statistics" : "question-level performance metrics"}. No personal identifiers, question text, responses or keys are sent. Provider charges and retention policies may apply.</p>
  <details><summary>Preview full data</summary><pre>${esc(JSON.stringify(data.payload, null, 2))}</pre></details>
- <form id="ai">${sessionKey ? "<p>Using the session key from Settings.</p>" : '<label>OpenAI API key<input type="password" autocomplete="off" required placeholder="sk-…" name="apiKey"></label><small>Used for this request only.</small>'}<button class="primary">Send to OpenAI</button></form>`);
+ <form id="ai">${sessionKey ? "<p>Using the session key from Settings.</p>" : geminiField() + "<small>Used for this request only.</small>"}<button class="primary">Send to Gemini</button></form>`);
 }
 async function navigate(route, replace = false) {
   if (active && route !== "open/" + active) {
@@ -1537,7 +1577,9 @@ async function navigate(route, replace = false) {
       "",
       "#" + route,
     );
-  home = await api("home");
+  const nextHome = await api("home");
+  if (home?.email !== nextHome.email) sessionKey = "";
+  home = nextHome;
   const [where, id] = route.split("/");
   view = where in links ? where : "overview";
   if (where === "open" && id) {
@@ -1592,6 +1634,16 @@ async function action(act) {
   if (key in links) return navigate(key);
   if (key === "signin" || key === "register") return login(key === "register");
   if (key === "rank") return rankForm(x);
+  if (key === "revealKey") {
+    const field = $("#geminiKey"),
+      button = $('[data-do="revealKey"]');
+    const hidden = field.type === "password";
+    field.type = hidden ? "text" : "password";
+    button.setAttribute("aria-label", hidden ? "Hide API key" : "Show API key");
+    button.innerHTML = icon(hidden ? "eye-off" : "eye");
+    icons();
+    return;
+  }
   if (key === "clearKey") {
     sessionKey = "";
     render();
@@ -1607,6 +1659,7 @@ async function action(act) {
   if (key === "reload") return location.reload();
   if (key === "menu") return $("aside").classList.toggle("show");
   if (key === "logout") {
+    sessionKey = "";
     await api("logout", {});
     for (const k of Object.keys(localStorage))
       if (k.startsWith("orbit:" + home.email + ":")) localStorage.removeItem(k);
@@ -1789,10 +1842,7 @@ async function submit(form) {
     );
   }
   if (form.id === "keySettings") {
-    const key = data.apiKey.trim();
-    if (!/^sk-[a-zA-Z0-9_-]{18,512}$/.test(key))
-      throw Error("Check your OpenAI key.");
-    sessionKey = key;
+    sessionKey = validateGeminiKey(data.apiKey);
     form.reset();
     render();
     return toast("Session key added");
@@ -1818,7 +1868,7 @@ async function submit(form) {
     return candidate(d);
   }
   if (form.id === "ai") {
-    if (sessionKey) data.apiKey = sessionKey;
+    data.apiKey = sessionKey || validateGeminiKey(data.apiKey);
     form.reset();
     if (cache.mode === "balance")
       return candidate(

@@ -239,6 +239,88 @@ def test_provider_boundary(clients, monkeypatch):
     assert post(c, "balance", draft=config["draft"]).status_code == 400
 
 
+def test_gemini_only(clients, monkeypatch):
+    import json
+    import secrets
+
+    owner, _ = clients
+    path = "analysis/Main"
+    payload = post(owner, path).json
+    calls = []
+    result = {"status": 200, "finish": "STOP"}
+    key = "AQ." + secrets.token_urlsafe()
+
+    class Response:
+        @property
+        def status_code(self):
+            return result["status"]
+
+        def json(self):
+            return {
+                "candidates": [
+                    {
+                        "finishReason": result["finish"],
+                        "content": {
+                            "parts": [
+                                {"text": "not visible", "thought": True},
+                                {"text": result.get("reply", "Study plan")},
+                            ]
+                        },
+                    }
+                ]
+            }
+
+    def fake(url, headers, json, timeout, allow_redirects):
+        assert url.startswith(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-"
+        )
+        assert url.endswith(":generateContent") and key not in url
+        assert headers == {"x-goog-api-key": key}
+        assert not allow_redirects
+        assert "@" not in str(json) and key not in str(json)
+        calls.append(json)
+        return Response()
+
+    monkeypatch.setattr(web.requests, "post", fake)
+    for invalid in ["", None, {}, "sk-" + secrets.token_urlsafe(), "AQ.bad", "AIza123"]:
+        assert post(owner, path, apiKey=invalid, confirm=payload).status_code == 400
+    assert not calls
+    assert post(owner, path, apiKey=key, confirm=payload).json == {
+        "coach": "Study plan"
+    }
+    assert json.loads(calls[0]["contents"][0]["parts"][0]["text"]) == payload
+    assert key not in str(owner.get("/api/home").json)
+    for code, expected in [(403, 400), (429, 429), (500, 502)]:
+        result["status"] = code
+        assert post(owner, path, apiKey=key, confirm=payload).status_code == expected
+    result.update(status=200, finish="SAFETY")
+    assert post(owner, path, apiKey=key, confirm=payload).status_code == 502
+    result.update(finish="STOP", reply=key)
+    assert post(owner, path, apiKey=key, confirm=payload).status_code == 502
+    assert key not in str(owner.get("/api/home").json)
+    draft = post(
+        owner,
+        "prepare",
+        exam="Main",
+        subject="All",
+        count=12,
+        minutes=30,
+        pool="all",
+        ai=True,
+    ).json
+    picks = [
+        i
+        for group in draft["payload"]["groups"]
+        for i, _ in group["candidates"][: group["take"]]
+    ]
+    key = "AIza" + secrets.token_urlsafe(32)[:35]
+    result["reply"] = json.dumps(picks + [picks[0]])
+    assert post(owner, "balance", apiKey=key, draft=draft["draft"]).status_code == 502
+    result["reply"] = json.dumps(picks)
+    assert post(owner, "balance", apiKey=key, draft=draft["draft"]).status_code == 200
+    assert calls[-1]["generationConfig"]["responseMimeType"] == "application/json"
+
+
 def test_private_link_through_proxy(clients, monkeypatch):
     public = "https://orbit.example.org"
     backend = "http://127.0.0.1:3000"

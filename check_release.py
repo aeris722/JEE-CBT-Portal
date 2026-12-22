@@ -43,9 +43,9 @@ print('Verified package, owner login, full inventory, images and scoring')
 """
 with tempfile.TemporaryDirectory(dir=Path("test-results").resolve()) as td:
     with zipfile.ZipFile(archive) as z:
-        assert "Kepler/.private/owner-access.txt" not in z.namelist()
+        assert "Lakshya/.private/owner-access.txt" not in z.namelist()
         z.extractall(td)
-    root = Path(td) / "Kepler"
+    root = Path(td) / "Lakshya"
     exe = sys.executable
     if "--clean" in sys.argv:
         subprocess.run([exe, "-m", "venv", ".orbit-venv"], check=True, cwd=root)

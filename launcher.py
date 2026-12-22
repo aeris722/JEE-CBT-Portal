@@ -45,7 +45,7 @@ def launch():
     )
     if "--ready" not in sys.argv:
         if not exe.exists():
-            print("Preparing Kepler. This needs an internet connection on first use.")
+            print("Preparing Lakshya. This needs an internet connection on first use.")
             venv.create(ROOT / ".orbit-venv", with_pip=True)
         marker = exe.parent / ".orbit-installed"
         if not marker.exists():
@@ -68,7 +68,7 @@ def launch():
     if not (ROOT / ".private").exists():
         unpack(
             getpass.getpass(
-                "Paste your private Kepler access code to unlock the bank (input hidden): "
+                "Paste your private Lakshya access code to unlock the bank (input hidden): "
             ).strip()
         )
     from waitress import create_server
@@ -78,7 +78,7 @@ def launch():
     server = create_server(app, host="127.0.0.1", port=3000, threads=6)
     url = "http://127.0.0.1:3000/"
     print(
-        "Kepler is running on this computer at",
+        "Lakshya is running on this computer at",
         url,
         "Keep this window open. Press Ctrl+C to stop.",
         flush=True,

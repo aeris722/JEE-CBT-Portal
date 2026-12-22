@@ -1,5 +1,6 @@
 """Render every question in the live CBT components using a temporary account."""
 
+import argparse
 import json
 import secrets
 import shutil
@@ -20,7 +21,7 @@ class Quiet(WSGIRequestHandler):
         pass
 
 
-def run(folder):
+def run(folder, width=1366, height=768):
     web.app.config.update(PUBLIC_ORIGIN=None, SESSION_COOKIE_SECURE=False)
     web.DB = Path(folder) / "layout.db"
     web.init()
@@ -36,7 +37,7 @@ def run(folder):
     problems = []
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
-        page = browser.new_page(viewport={"width": 1366, "height": 768})
+        page = browser.new_page(viewport={"width": width, "height": height})
         page.on("pageerror", lambda err: problems.append(str(err)))
         page.set_default_timeout(12000)
 
@@ -78,8 +79,9 @@ def run(folder):
                   const pane=document.querySelector(".qscroll");
                   const imgs=[...pane.querySelectorAll("img")];
                   await Promise.all(imgs.map(im=>im.decode()));
-                  const rect=pane.querySelector(".sheet").getBoundingClientRect();
-                  return [imgs.length,Math.ceil(rect.width-pane.clientWidth),Math.ceil(rect.height-pane.clientHeight)]
+                  await new Promise(requestAnimationFrame);
+                  return [imgs.length,pane.scrollWidth-pane.clientWidth,pane.scrollHeight-pane.clientHeight,
+                    document.documentElement.scrollWidth-window.innerWidth,document.documentElement.scrollHeight-window.innerHeight]
                 }""")
                 if (
                     result[0] != (5 if q["kind"] in ("single", "multiple") else 1)
@@ -87,7 +89,9 @@ def run(folder):
                 ):
                     problems.append((q["id"], result))
                 if i == tall:
-                    page.screenshot(path="test-results/dense-" + p["id"][-4:] + ".png")
+                    page.screenshot(
+                        path=f"test-results/dense-{width}-" + p["id"][-4:] + ".png"
+                    )
             print(
                 p["name"],
                 p["exam"],
@@ -102,6 +106,10 @@ def run(folder):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--width", type=int, default=1366)
+    parser.add_argument("--height", type=int, default=768)
+    args = parser.parse_args()
     Path("test-results").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir="test-results") as folder:
-        run(folder)
+        run(folder, args.width, args.height)

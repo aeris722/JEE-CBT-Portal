@@ -54,13 +54,13 @@ def build(target):
                 "LOCAL.md",
                 "Start-Windows.cmd",
             ]:
-                z.write(path, "Kepler/" + path)
+                z.write(path, "Lakshya/" + path)
             for f in Path("static").rglob("*"):
                 if f.is_file():
-                    z.write(f, "Kepler/" + f.as_posix())
-            z.write(private, "Kepler/private.zip")
+                    z.write(f, "Lakshya/" + f.as_posix())
+            z.write(private, "Lakshya/private.zip")
             for name in ["Import-audit.md", "Question-index.csv"]:
-                z.write(target.parent / name, "Kepler/" + name)
+                z.write(target.parent / name, "Lakshya/" + name)
     print(target, target.stat().st_size, "bytes")
 
 

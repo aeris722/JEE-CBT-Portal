@@ -132,7 +132,7 @@ def verify(folder, out):
             ]
         )
         writer.writerows(index)
-    text = f"""# Kepler import audit
+    text = f"""# Lakshya import audit
 
 {len(summaries)} distinct papers · {len(index):,} questions · {sum(r[5] for r in summaries):,} numbered solution entries. The December Main duplicate was counted once.
 

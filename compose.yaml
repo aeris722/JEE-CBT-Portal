@@ -1,0 +1,30 @@
+services:
+  lakshya:
+    build: .
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    ports:
+      - "127.0.0.1:${LAKSHYA_PORT:-3100}:3000"
+    volumes:
+      - type: bind
+        source: ${LAKSHYA_DATA:-./.private}
+        target: /srv/lakshya/.private
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./static/nta.png
+        target: /srv/lakshya/static/nta.png
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./static/iitd.png
+        target: /srv/lakshya/static/iitd.png
+        read_only: true
+        bind:
+          create_host_path: false

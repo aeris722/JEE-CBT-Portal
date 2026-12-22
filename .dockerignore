@@ -1,0 +1,17 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!ui.js
+!docs/
+docs/*
+!docs/solar.js
+!app.py
+!engine.py
+!runtime.txt
+!index.html
+!static/
+static/*
+!static/style.css
+!static/lakshya.css
+!static/logo.svg
