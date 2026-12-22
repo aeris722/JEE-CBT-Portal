@@ -18,6 +18,30 @@ CHUNK = 4 * 1024 * 1024
 MAX_PACKAGE = 450 * 1024 * 1024
 
 
+def configure_railway():
+    # Railway injects these variables for the attached volume and public domain.
+    # Never fall back to container-local storage for accounts or test results.
+    if os.getenv("RAILWAY_VOLUME_MOUNT_PATH") != "/data" or not Path("/data").is_dir():
+        raise RuntimeError("Attach a Railway volume at /data before deploying.")
+    domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "")
+    if not re.fullmatch(r"[a-zA-Z0-9.-]+", domain):
+        raise RuntimeError("Generate a Railway public domain before deploying.")
+    base = Path("/data/lakshya")
+    if os.getuid() == 0:
+        # The volume starts root-owned. Only prepare our own directory as root.
+        base.mkdir(mode=0o700, exist_ok=True)
+        if base.is_symlink():
+            raise RuntimeError("Invalid data directory.")
+        os.chown(base, 1000, 1000)
+        os.setgroups([])
+        os.setgid(1000)
+        os.setuid(1000)
+    if not os.access(base, os.W_OK | os.X_OK):
+        raise RuntimeError("Set RAILWAY_RUN_UID=0 to initialize the Railway volume.")
+    os.environ["LAKSHYA_DATA_DIR"] = str(base / "learners")
+    os.environ["LAKSHYA_ORIGIN"] = "https://" + domain
+
+
 def bank_paths(papers):
     paths = {"papers.json", "logos/nta.png", "logos/iitd.png"}
     for paper in papers:
@@ -84,11 +108,14 @@ def setup_site(target, key, email, password):
     installing = threading.Lock()
     service = Flask("lakshya_setup", static_folder=None)
     service.config["MAX_CONTENT_LENGTH"] = CHUNK
-    archive = target.parent / ".lakshya-incoming.zip"
+    # Keep the upload off Railway's small persistent disk. Extract onto the
+    # volume so the final rename remains atomic even across filesystems.
+    staging = None if os.getenv("RAILWAY_PROJECT_ID") else target.parent
+    archive = tempfile.TemporaryFile(dir=staging)  # noqa: SIM115 — spans multiple requests
 
     @service.get("/")
     def index():
-        return "Lakshya · Waiting for the administrator to finish setup.", 503
+        return "Lakshya · Waiting for the administrator to finish setup."
 
     @service.get("/healthz")
     def health():
@@ -117,37 +144,38 @@ def setup_site(target, key, email, password):
         if not content or offset + len(content) > MAX_PACKAGE:
             abort(413)
         with installing:
-            if target.exists() or (
-                offset and (not archive.exists() or archive.stat().st_size != offset)
-            ):
+            if target.exists() or (offset and archive.seek(0, os.SEEK_END) != offset):
                 abort(409)
-            with archive.open("ab" if offset else "wb") as f:
-                f.write(content)
+            if not offset:
+                archive.seek(0)
+                archive.truncate()
+            archive.write(content)
         return {"next": offset + len(content)}
 
     @service.post("/setup/finish")
     def finish():
         with installing:
-            if target.exists() or not archive.exists():
+            if target.exists() or not archive.seek(0, os.SEEK_END):
                 abort(409)
-            with archive.open("rb") as f:
-                sha = hashlib.sha256()
-                for chunk in iter(lambda: f.read(CHUNK), b""):
-                    sha.update(chunk)
+            archive.seek(0)
+            sha = hashlib.sha256()
+            for chunk in iter(lambda: archive.read(CHUNK), b""):
+                sha.update(chunk)
             if sha.hexdigest() != request.headers.get("X-Lakshya-Digest"):
                 abort(400)
             try:
                 install(archive, target, email, password)
             except (zipfile.BadZipFile, ValueError, KeyError, TypeError):
                 abort(400)
-            finally:
-                archive.unlink(missing_ok=True)
+            archive.close()
         return {"ready": True}
 
     return service
 
 
 def create_service():
+    if os.getenv("RAILWAY_PROJECT_ID"):
+        configure_railway()
     target = Path(
         os.getenv("LAKSHYA_DATA_DIR", Path(__file__).resolve().parent / ".private")
     )

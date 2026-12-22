@@ -13,13 +13,26 @@ An authenticated Cloud preview is restricted to the environment owner. Invitatio
 The learner site has its own database and administrator. Anonymous visitors see a login form. Only invited learners can register. Never use the personal owner code, database, private ZIP or performance report for this deployment. Only transfer materials you are authorized to share.
 
 1. In the prepared private workspace, run `.venv/bin/python publish_bank.py` once to prepare a unique activation key. Keep `.private/transfer-key.txt` private.
-2. One option is [Deploy to Render](https://render.com/deploy?repo=https://github.com/aeris722/JEE-CBT-Portal). The blueprint requests a **paid** web service and a 1 GB persistent disk in Singapore. Check pricing before approving. Supply `LAKSHYA_TRANSFER_KEY` from the file, `LAKSHYA_ADMIN_EMAIL` for the administrator and a **new**, separate 16–128 character `LAKSHYA_ADMIN_CODE`. Never put these values in the public repository or a chat.
-3. Wait for the new HTTPS origin to show the setup message. From the prepared workspace run `.venv/bin/python publish_bank.py --send https://YOUR-SERVICE.onrender.com` using only the actual, approved origin. The script confirms that the host knows the key before sending the bank. It sends question images, worked solutions, test metadata including answer keys and exam logos over HTTPS. The setup service creates empty history, a new administrator and a new signing secret. Setup routes close after a successful import. Remove the three setup secrets from the hosting environment after verifying sign-in and persistence. Protect and back up the disk.
+2. Choose a host below. In its private service variables, supply `LAKSHYA_TRANSFER_KEY` from the file, `LAKSHYA_ADMIN_EMAIL` for the administrator and a **new**, separate 16–128 character `LAKSHYA_ADMIN_CODE`. Never put these values in the public repository or a chat.
+3. Wait for the new HTTPS origin to show the setup message. From the prepared workspace run `.venv/bin/python publish_bank.py --send https://YOUR-SERVICE.up.railway.app` using only the actual, approved origin. The script confirms that the host knows the key before sending the bank. It sends question images, worked solutions, test metadata including answer keys and exam logos over HTTPS. The setup service creates empty history, a new administrator and a new signing secret. Setup routes close after a successful import. Remove the three setup secrets from the hosting environment after verifying sign-in and persistence. Protect and back up the disk.
 4. Sign in to the learner site with the new administrator code. Open **Settings → Invite a learner**, enter their Gmail address, and privately send the single-use link. They can choose a private code or generate one. Links expire in 24 hours. In **Learner access**, cancel pending invitations or pause a learner to revoke all of their sessions. Restoring access preserves work and requires a fresh login.
+
+### Railway Free
+
+1. In [New Project](https://railway.com/new), choose **Deploy from GitHub repo**, select this repository and use the `main` branch. Use one service with the included Dockerfile. Disable automatic deployments if you want to review changes before deploying.
+2. Right-click the project canvas, add a **Volume** to the service and set the mount path to `/data`. In **Settings → Networking**, select **Generate Domain**. If prompted for a target port, choose 3000 and set the service variable `PORT=3000`.
+3. Open **Variables → RAW Editor**. Add `RAILWAY_RUN_UID=0` and the three private setup variables from step 2 above. Deploy the changes. The service needs the volume and domain before it can start. It prepares a private folder on the root-owned volume, drops privileges to UID 1000 before serving traffic, and stores all accounts and papers in `/data/lakshya/learners`. Keep the volume attached across deployments.
+4. Complete steps 3 and 4 above. Save your admin code privately before removing the temporary setup variables. Keep `RAILWAY_RUN_UID` and any configured `PORT`.
+
+Check [Railway's current Free plan and trial terms](https://docs.railway.com/pricing/free-plan). When the trial ends, choose Free and redeploy if prompted. Free services sleep when idle and pause if monthly credits run out. Watch volume usage as attempts accumulate. Limited trials can restrict outbound Gemini calls. Local practice and scoring still work.
+
+### Other hosts
+
+[Deploy to Render](https://render.com/deploy?repo=https://github.com/aeris722/JEE-CBT-Portal) requests a **paid** web service and a 1 GB persistent disk in Singapore. Check pricing before approving.
 
 On another Docker host, provide the same setup variables, `LAKSHYA_ORIGIN` set to the exact HTTPS origin, and `LAKSHYA_DATA_DIR` set to a new subdirectory of a persistent volume writable by UID 1000. Use the supplied Dockerfile, a single instance, HTTPS termination, and a proxy that accepts 4 MiB uploads. The readiness endpoint is `/healthz`. The setup process never overwrites a populated workspace.
 
-The full deployment can be tested locally without sending data off the computer. Build with `docker build -t lakshya-private:learners .` and run `.venv/bin/python check_sharing.py` in the prepared workspace.
+The full deployment can be tested locally without sending data off the computer. Build with `docker build -t lakshya-private:learners .` and run `.venv/bin/python check_sharing.py` in the prepared workspace. Add `--railway` to simulate the Railway environment with a 500 MB memory limit.
 
 ## Private production deployment
 

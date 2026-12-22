@@ -1,5 +1,6 @@
 """Exercise the complete learner deployment in an isolated local container."""
 
+import argparse
 import os
 import secrets
 import subprocess
@@ -33,7 +34,7 @@ def docker(*args, env=None):
     return subprocess.check_output(["docker", *args], text=True, env=env).strip()
 
 
-def run(temp):
+def run(temp, railway=False):
     secret, code, guest_code = (secrets.token_urlsafe(40) for _ in range(3))
     admin = "admin@example.org"
     guest = "guest8374@gmail.com"
@@ -41,22 +42,44 @@ def run(temp):
         "LAKSHYA_ADMIN_CODE": code,
         "LAKSHYA_ADMIN_EMAIL": admin,
         "LAKSHYA_TRANSFER_KEY": secret,
-        "RENDER_EXTERNAL_URL": ORIGIN,
-        "LAKSHYA_DATA_DIR": "/var/data/learners",
         "PORT": "3131",
     }
+    if railway:
+        env.update(
+            RAILWAY_PROJECT_ID="simulated-project",
+            RAILWAY_VOLUME_MOUNT_PATH="/data",
+            RAILWAY_PUBLIC_DOMAIN=ORIGIN.removeprefix("https://"),
+        )
+        mount = "/data"
+        target = temp / "lakshya" / "learners"
+        options = [
+            "--user=0:0",
+            "--cap-add=SETUID",
+            "--cap-add=SETGID",
+            "--cap-add=CHOWN",
+            "--cap-add=DAC_OVERRIDE",
+            "--memory=500m",
+        ]
+    else:
+        env.update(RENDER_EXTERNAL_URL=ORIGIN, LAKSHYA_DATA_DIR="/var/data/learners")
+        mount = "/var/data"
+        target = temp / "learners"
+        options = []
     cid = docker(
         "run",
         "--detach",
         "--read-only",
         "--cap-drop=ALL",
+        *options,
         "--security-opt=no-new-privileges",
         "--tmpfs",
-        "/tmp:rw,noexec,nosuid,size=64m",
+        "/tmp:rw,noexec,nosuid,size=300m"
+        if railway
+        else "/tmp:rw,noexec,nosuid,size=64m",
         "-p",
         "127.0.0.1::3131",
         "-v",
-        str(temp) + ":/var/data",
+        str(temp) + ":" + mount,
         *["--env=" + k for k in env],
         "lakshya-private:learners",
         env=os.environ | env,
@@ -77,6 +100,9 @@ def run(temp):
             raise RuntimeError("Missing health check")
 
         site = open_container()
+        if railway:
+            status = docker("exec", cid, "cat", "/proc/1/status")
+            assert "Uid:\t1000\t1000\t1000\t1000" in status
         assert not site.get(ORIGIN + "/healthz").json()["ready"]
         assert site.post(ORIGIN + "/setup/chunk/0", data=b"bad").status_code == 404
         try:
@@ -86,7 +112,10 @@ def run(temp):
         else:
             raise AssertionError("Rejected proof required")
         send(ORIGIN, secret, session=site)
-        target = temp / "learners"
+        if railway:
+            size = sum(p.stat().st_blocks * 512 for p in temp.rglob("*"))
+            assert size < 500_000_000
+            print(f"Persistent volume use after install: {size:,} bytes")
         assert (target / "history.json").read_text() == "{}"
         assert not (target / "owner-access.txt").exists()
         assert not (target / "transfer-key.txt").exists()
@@ -163,6 +192,9 @@ def run(temp):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--railway", action="store_true")
+    args = parser.parse_args()
     Path("test-results").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=Path("test-results").resolve()) as temp:
-        run(Path(temp))
+        run(Path(temp), railway=args.railway)
