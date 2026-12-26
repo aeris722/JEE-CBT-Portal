@@ -11,11 +11,13 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import requests
+from cryptography.fernet import Fernet, InvalidToken
 from flask import Flask, abort, g, jsonify, request, send_file, session
 from PIL import Image, ImageOps
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import coaching
 from engine import SUBJECTS, choose, plan, profile, review_queue, summarize, valid
 
 ROOT = Path(__file__).resolve().parent
@@ -56,6 +58,9 @@ def public_origin():
 
 if not (DATA / "secret").exists():
     save_secret(DATA / "secret", opaque())
+if not (DATA / "gemini.fernet").exists():
+    save_secret(DATA / "gemini.fernet", Fernet.generate_key().decode())
+KEYSTORE = Fernet((DATA / "gemini.fernet").read_bytes())
 app = Flask(__name__)
 app.config.update(
     SECRET_KEY=(DATA / "secret").read_text(),
@@ -98,6 +103,7 @@ def init():
         CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,email TEXT,data TEXT);
         CREATE INDEX IF NOT EXISTS account ON attempts(email);
         CREATE TABLE IF NOT EXISTS prefs(email TEXT PRIMARY KEY,data TEXT);
+        CREATE TABLE IF NOT EXISTS gemini_keys(email TEXT PRIMARY KEY REFERENCES users(email), encrypted BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS learner_reports(
             email TEXT PRIMARY KEY REFERENCES users(email),
             results TEXT NOT NULL, pdf BLOB NOT NULL
@@ -748,6 +754,10 @@ def home():
         "prefs": pref,
         "history": h,
         "hasReport": not g.owner and bool(h),
+        "hasGeminiKey": db()
+        .execute("SELECT 1 FROM gemini_keys WHERE email=?", (g.email,))
+        .fetchone()
+        is not None,
         "attempts": list(map(short, aa)),
         "mistakes": [
             dict(r, **queue.get(r["id"], {}))
@@ -770,18 +780,66 @@ GEMINI_MODEL = "gemini-3.1-flash-lite"
 GEMINI_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
 
 
-def ask(prompt, payload):
-    raw = request.json.get("apiKey")
+def validate_gemini_key(raw):
     key = raw.strip() if isinstance(raw, str) else ""
     if not re.fullmatch(r"(?:AIza[A-Za-z0-9_-]{35}|AQ[A-Za-z0-9._-]{30,510})", key):
         abort(
             400, "Enter a valid Gemini API key from Google AI Studio or use local mode."
         )
+    return key
+
+
+@app.post("/api/gemini-key")
+def gemini_key():
+    # Do not save a key to the wrong account after a login change in another tab.
+    if request.json.get("account") != g.email:
+        abort(409, "Account changed. Refresh before editing the key.")
+    if request.json.get("remove") is True:
+        with db() as c:
+            c.execute("DELETE FROM gemini_keys WHERE email=?", (g.email,))
+        return {"hasGeminiKey": False}
+    key = validate_gemini_key(request.json.get("apiKey"))
+    encrypted = KEYSTORE.encrypt(json.dumps([g.email, key]).encode())
+    with db() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO gemini_keys VALUES(?,?)", (g.email, encrypted)
+        )
+    return {"hasGeminiKey": True}
+
+
+def request_key():
+    if "apiKey" in request.json:
+        return validate_gemini_key(request.json["apiKey"])
+    row = (
+        db()
+        .execute("SELECT encrypted FROM gemini_keys WHERE email=?", (g.email,))
+        .fetchone()
+    )
+    if not row:
+        abort(400, "Add your Gemini key in Settings or enter it for this request.")
+    try:
+        email, key = json.loads(KEYSTORE.decrypt(row["encrypted"]))
+    except (InvalidToken, ValueError, TypeError):
+        abort(400, "Re-save your Gemini key in Settings.")
+    if email != g.email:
+        abort(400, "Re-save your Gemini key in Settings.")
+    return validate_gemini_key(key)
+
+
+def ask(prompt, payload):
+    key = request_key()
     generation = {"maxOutputTokens": 4096}
     if "groups" in payload:
         generation.update(
             responseMimeType="application/json",
             responseSchema={"type": "ARRAY", "items": {"type": "INTEGER"}},
+        )
+    else:
+        if not payload.get("evidence"):
+            abort(400, "Complete a graded practice set before asking for analysis.")
+        generation.update(
+            responseMimeType="application/json",
+            responseSchema=coaching.schema(payload["evidence"]),
         )
     try:
         resp = requests.post(
@@ -819,7 +877,12 @@ def ask(prompt, payload):
         ).strip()
         if not answer or key in answer:
             abort(502, "Gemini did not return a usable response.")
-        return answer[:12000]
+        if "groups" in payload:
+            return answer[:12000]
+        try:
+            return coaching.parse(answer, payload["evidence"])
+        except (ValueError, KeyError, TypeError, IndexError):
+            abort(502, "Gemini returned an incomplete analysis. Please try again.")
     except (
         requests.RequestException,
         KeyError,
@@ -1082,18 +1145,18 @@ def media(id, qid, kind):
 def analysis(exam):
     if exam not in ["Main", "Advanced"]:
         abort(400)
+    aa = attempts()
+    learner = profile(PAPERS, history(), aa, BANK)[exam]
     payload = {
         "exam": exam,
-        "learner": profile(PAPERS, history(), attempts(), BANK)[exam],
+        "learner": learner,
+        "evidence": coaching.history_facts(learner, aa, exam),
     }
     if not request.json.get("confirm"):
         return payload
     if request.json["confirm"] != payload:
         abort(409, "Stats changed. Review the data again.")
-    advice = ask(
-        "You coach JEE students. Rows are chronological [marks, maximum, Physics, Chemistry, Mathematics, percentile]. Each subject has 1/3 of the maximum. Compare consistency, the last 3 versus first 3 normalized scores, and relative percentile vs raw marks. Give one testable hypothesis, three specific drills with timing, and a 7-day plan. Do not invent question histories, topics or future ranks. Use fewer than 300 words, plain text.",
-        payload,
-    )
+    advice = ask(coaching.HISTORY, payload)
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         pref = prefs()
@@ -1110,8 +1173,15 @@ def coach(id):
     if not a.get("finish"):
         abort(403)
     report = a["report"]
+    earlier = [
+        other
+        for other in attempts()
+        if other["id"] != id and other.get("finish") and other["finish"] <= a["start"]
+    ]
+    original = history().get(a["paper"])
     payload = {
-        "history": profile(PAPERS, history(), attempts(), BANK)[a["exam"]],
+        "history": profile(PAPERS, history(), earlier, BANK)[a["exam"]],
+        "evidence": coaching.attempt_facts(a, BANK, original, earlier),
         "exam": a["exam"],
         "mode": a["mode"],
         "score": report["score"],
@@ -1129,6 +1199,7 @@ def coach(id):
                 round(r["seconds"]),
                 len(r["orders"]),
                 r["delta"],
+                BANK[r["id"]]["points"],
             ]
             for i, r in enumerate(report["rows"])
         ],
@@ -1137,10 +1208,7 @@ def coach(id):
         return payload
     if request.json["confirm"] != payload:
         abort(409, "Stats changed. Review the new data first.")
-    advice = ask(
-        "You are a practical JEE coach. Interpret items as number, subject, format, result, marks, seconds, visits, revisit gain. Use actual evidence only. Give 3 prioritized actions with numbers, a 7-day drill plan and one stop-loss rule. No invented topics, ranks, or guarantees. Plain text under 300 words.",
-        payload,
-    )
+    advice = ask(coaching.ATTEMPT, payload)
     with db():
         a["coach"] = advice
         put(a)

@@ -1,4 +1,50 @@
 /* Lakshya */
+.coachCard {
+  border-top: 3px solid var(--p);
+  overflow-wrap: anywhere;
+  scroll-margin-top: 86px;
+}
+.coachCard > .row {
+  flex-wrap: wrap;
+}
+.coachCard h2 {
+  margin: 18px 0;
+  font-size: clamp(18px, 2.1vw, 23px);
+  line-height: 1.35;
+  max-width: 52ch;
+}
+.coachFindings > div {
+  padding: 15px 0;
+  border-top: 1px solid var(--b);
+}
+.coachData {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: #4738b3;
+  margin-top: 5px;
+  line-height: 1.55;
+}
+.coachCard p {
+  line-height: 1.6;
+  max-width: 85ch;
+  margin: 6px 0 0;
+  color: #445067;
+}
+.coachNext {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 18px;
+  background: #f4f3ff;
+  border-radius: 12px;
+  padding: 17px;
+}
+.coachNext h4 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #3f359f;
+  margin: 0;
+}
 .joinTools {
   display: flex;
   align-items: center;

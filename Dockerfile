@@ -11,7 +11,7 @@ WORKDIR /srv/lakshya
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY runtime.txt ./
 RUN python -m pip install --no-cache-dir -r runtime.txt
-COPY app.py engine.py index.html host.py ./
+COPY app.py coaching.py engine.py index.html host.py ./
 COPY static/logo.svg static/style.css static/lakshya.css ./static/
 COPY --from=client /build/static/vendor ./static/vendor
 RUN chmod 755 static && chmod 644 *.py index.html static/*.* \

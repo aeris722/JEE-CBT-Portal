@@ -48,6 +48,7 @@ def build(target):
             for path in [
                 "index.html",
                 "app.py",
+                "coaching.py",
                 "engine.py",
                 "runtime.txt",
                 "launcher.py",

@@ -175,6 +175,9 @@ def run(temp, railway=False):
             and "members" not in home
         )
         assert sum(p["count"] for p in home["papers"]) == 1413
+        sample = "AQ." + secrets.token_urlsafe(32)
+        assert post(person, "gemini-key", account=guest, apiKey=sample).ok
+        assert not site.get(ORIGIN + "/api/home").json()["hasGeminiKey"]
         prepared = post(
             person, "prepare", paper=home["papers"][0]["id"], subject="Physics"
         ).json()
@@ -194,7 +197,10 @@ def run(temp, railway=False):
         person = Loopback(site.url)
         login(person, guest, guest_code)
         assert person.get(route).ok
-        assert not person.get(ORIGIN + "/api/home").json()["history"]
+        restored = person.get(ORIGIN + "/api/home").json()
+        assert not restored["history"] and restored["hasGeminiKey"]
+        assert sample not in str(restored)
+        assert post(person, "gemini-key", account=guest, remove=True).ok
         login(site, admin, code)
         assert site.get(ORIGIN + "/api/home").json()["history"] == history
         assert post(site, "access", operation="pause", email=guest).ok

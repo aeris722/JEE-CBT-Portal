@@ -197,12 +197,9 @@ async function api(path, body) {
   }
   return j;
 }
-let stopSystem,
-  sessionKey = "",
-  pendingPicture;
+let stopSystem, pendingPicture;
 function login(register = false, invitation = "") {
   stopSystem?.();
-  sessionKey = "";
   box.close();
   root.innerHTML = `<div class="login"><section>${brand}<div class="welcome"><div class="eyebrow">JEE MAIN & ADVANCED</div><h1>Make every<br>attempt <em>count.</em></h1><p>Practise timed papers, track your progress and turn mistakes into your next study plan.</p></div>
   <canvas class="sky" aria-label="Solar system and the gravitational field around the Sun"></canvas></section>
@@ -249,7 +246,7 @@ function avatar() {
 function geminiField() {
   return `<div class="geminiField">
    <div class="row"><label for="geminiKey">Gemini API key</label><a href="https://aistudio.google.com/apikey" rel="noreferrer" target="_blank">Get a key ${icon("arrow-up-right", 14)}</a></div>
-   <div class="keyInput"><input id="geminiKey" type="password" name="apiKey" spellcheck="false" autocomplete="off" autocapitalize="none" required maxlength="512" placeholder="${sessionKey ? "Paste a replacement key" : "Paste your Google AI Studio key"}">
+   <div class="keyInput"><input id="geminiKey" type="password" name="apiKey" spellcheck="false" autocomplete="off" autocapitalize="none" required maxlength="512" placeholder="${home.hasGeminiKey ? "Paste a replacement key" : "Paste your Google AI Studio key"}">
    <button aria-label="Show API key" type="button" class="bare" data-do="revealKey">${icon("eye")}</button></div>
   </div>`;
 }
@@ -258,6 +255,10 @@ function validateGeminiKey(value) {
   if (!/^(?:AIza[A-Za-z0-9_-]{35}|AQ[A-Za-z0-9._-]{30,510})$/.test(key))
     throw Error("Enter a valid Gemini API key from Google AI Studio.");
   return key;
+}
+async function updateGeminiKey(change) {
+  const result = await api("gemini-key", { account: home.email, ...change });
+  home.hasGeminiKey = result.hasGeminiKey;
 }
 const ownerPreview = location.hostname.endsWith(".preview.chatgpt.site");
 function memberList() {
@@ -306,11 +307,11 @@ function settings() {
  <label>Display name<input name="name" maxlength="55" placeholder="Practice candidate" value="${esc(home.prefs.name)}"></label>
  <button class="primary full">Save profile</button></form>
  <div class="stack"><form id="keySettings" class="card">
- <div class="row"><h3><span class="geminiStar">✦</span>Google Gemini</h3><span class="keyState ${sessionKey ? "ready" : ""}">${sessionKey ? "Key in session" : "Optional"}</span></div>
+ <div class="row"><h3><span class="geminiStar">✦</span>Google Gemini</h3><span class="keyState ${home.hasGeminiKey ? "ready" : ""}">${home.hasGeminiKey ? "Key saved" : "Optional"}</span></div>
  <p>Balance a practice set or get feedback on a report. Review each request before sharing your performance with Gemini.</p>
  ${geminiField()}
- <small>${icon("lock-keyhole", 13)} Kept in this page’s memory. Refresh or sign out to clear it.</small>
- <div class="actions"><button class="primary">${sessionKey ? "Replace key" : "Use for this session"}</button>${sessionKey ? btn("Forget key", "clearKey") : ""}</div></form>
+ <small>${icon("lock-keyhole", 13)} Saved keys are encrypted and available on your account across devices. You can replace or remove yours here.</small>
+ <div class="actions"><button class="primary">${home.hasGeminiKey ? "Replace key" : "Save key"}</button>${home.hasGeminiKey ? btn("Remove key", "clearKey") : ""}</div></form>
  <section class="card"><h3>${icon("info")} About Lakshya</h3>
  <p>Independent JEE Main and Advanced practice. This simulator is unaffiliated with NTA, the IITs or ALLEN. Your original scores and practice attempts stay separate.</p>
  <p>Developer contact · <a href="https://github.com/aeris722" target="_blank" rel="noreferrer">@aeris722 on GitHub ${icon("arrow-up-right", 14)}</a></p></section></div></div>
@@ -471,6 +472,39 @@ function papers(limit = 99) {
     "</div>"
   );
 }
+function coachCard(advice, action) {
+  const trends = action === "historyAI";
+  const title = trends ? "JEE " + exam + " analysis" : "Practice coach";
+  const start = trends ? "Analyze my history" : "Ask Gemini";
+  const intro = trends
+    ? "See which subjects explain your score changes and what to test next."
+    : "Look for patterns in marks, skips, time spent and answer changes.";
+  let body = `<p>${intro}</p>`;
+  if (typeof advice === "string" && advice) {
+    body = `<div class="aiText">${esc(advice)}</div><small>Refresh to get an analysis with supporting figures.</small>`;
+  } else if (advice?.findings?.length) {
+    body = `<h2>${esc(advice.headline)}</h2>
+      <div class="coachFindings">${advice.findings
+        .map(
+          (f) => `
+        <div>
+          <strong>${esc(f.label)}</strong>
+          <div class="coachData">${esc(f.detail)}</div>
+          <p>${esc(f.interpretation)}</p>
+          ${!trends && Number.isInteger(f.question) ? btn("Review Q" + f.question, "detail:" + (f.question - 1), "bare accent", "arrow-up-right") : ""}
+        </div>`,
+        )
+        .join("")}</div>
+      <div class="coachNext">
+        <div><h4>${icon("target", 16)} Try next</h4><p>${esc(advice.experiment)}</p></div>
+        <div><h4>${icon("activity", 16)} How to tell if it helped</h4><p>${esc(advice.measure)}</p></div>
+      </div>`;
+  }
+  return `<section class="card coachCard">
+    <div class="row"><h3><span class="geminiStar">✦</span>${title}</h3>
+    ${btn(advice ? "Refresh analysis" : start, action, "light", advice ? "refresh-ccw" : "sparkles")}</div>
+    ${body}</section>`;
+}
 function trainingPlan() {
   const learner = home.profile[exam].subjects;
   if (!learner.Physics.model.n) return "";
@@ -513,7 +547,7 @@ function trainingPlan() {
        btn(minutes + " min →", "drill:" + subject + ":" + minutes, "light"),
      ]),
  )}
- <details><summary>How Lakshya learns from your performance</summary><p>The local model fits a baseline to ${learner.Physics.model.n} full JEE ${exam} results. It compares four ways of weighting recent papers, using only earlier scores to estimate each later one. Training error is the average absolute difference in percentage points on those comparisons. These small samples describe practice history and cannot predict an exam rank.</p><p>New full papers update the baselines. Saved responses adjust practice difficulty. Time allocation considers your performance relative to your own stronger papers, score variability and practice results. No data leaves Lakshya unless you approve an AI request.</p></details><div class="aiText">${esc(home.prefs.advice?.[exam] || "")}</div>${btn("Analyze my history with Gemini", "historyAI", "light", "sparkles")}</section>`;
+ <details><summary>How Lakshya learns from your performance</summary><p>The local model fits a baseline to ${learner.Physics.model.n} full JEE ${exam} results. It compares four ways of weighting recent papers, using only earlier scores to estimate each later one. Training error is the average absolute difference in percentage points on those comparisons. These small samples describe practice history and cannot predict an exam rank.</p><p>New full papers update the baselines. Saved responses adjust practice difficulty. Time allocation considers your performance relative to your own stronger papers, score variability and practice results. No data leaves Lakshya unless you approve an AI request.</p></details></section>`;
 }
 function contextCard(hist) {
   if (hist.length < 2) return "";
@@ -709,6 +743,9 @@ function overview(detail = false) {
     : "";
   return (
     out +
+    (hist.length || done().some((a) => a.exam === exam)
+      ? coachCard(home.prefs.advice?.[exam], "historyAI")
+      : "") +
     rankPanel(hist) +
     stats +
     trainingPlan() +
@@ -1505,7 +1542,7 @@ function reviewPage(data) {
    ],
  ])}
  <div class="triple">${tips.map((v, i) => `<section class="card"><span class="eyebrow">0${i + 1}</span>${v}</section>`).join("")}</div>
- <section class="card"><div class="row"><h3>${icon("sparkles")} Practice coach</h3>${btn(data.coach ? "Refresh analysis" : "Ask Gemini", "coach", "light")}</div><div class="aiText">${esc(data.coach || "Optional · Bring your own Gemini key. Review the performance data first.")}</div></section>
+ ${coachCard(data.coach, "coach")}
  <section class="card"><h3>Score breakdown</h3>${rowsTable(["Subject / section", "Marks", "Correct", "Partial", "Wrong", "Blank", "Ungraded", "Active", "Revisit Δ"], table)}</section>
  <div class="pair"><section class="card"><h3>Pacing</h3><div class="pace">${bins.join("")}</div>${sub.map((s, i) => `<span class="legend" style="--c:${colors[i]}">${s}</span>`).join("")}
  ${rowsTable(
@@ -1591,10 +1628,13 @@ function detail(i) {
 function aiForm(data, mode) {
   cache = { data, mode };
   modal(`<h2>${mode === "balance" ? "Gemini question selection" : "Practice coach"}</h2>
- <p>Google Gemini · 3.1 Flash-Lite. Your request includes aggregate scores and ${mode === "balance" ? "candidate indexes with estimated difficulty" : mode === "history" ? "subject trends, percentiles and practice statistics" : "question-level performance metrics"}. No personal identifiers, question text, responses or keys are sent. Provider charges and retention policies may apply.</p>
+ <p>Google Gemini · 3.1 Flash-Lite. Your request includes aggregate scores and ${mode === "balance" ? "candidate indexes with estimated difficulty" : mode === "history" ? "subject trends, percentiles, practice statistics and score comparisons" : "question-level performance metrics"}. The analysis excludes names, question text, submitted answers and answer keys. Provider charges and retention policies may apply.</p>
  <details><summary>Preview full data</summary><pre>${esc(JSON.stringify(data.payload, null, 2))}</pre></details>
- <form id="ai">${sessionKey ? "<p>Using the session key from Settings.</p>" : geminiField() + "<small>Used for this request only.</small>"}<button class="primary">Send to Gemini</button></form>`);
+ <form id="ai"><div class="keyChoice">${home.hasGeminiKey ? "<p>Using your saved Gemini key.</p>" : geminiField() + '<label class="inline"><input type="checkbox" name="remember" checked> Save this key to my account</label><small>Stored encrypted. Uncheck to use it just once.</small>'}</div><button class="primary">Send to Gemini</button></form>`);
 }
+box.addEventListener("close", () => {
+  if (!box.open) box.querySelector("#ai")?.reset();
+});
 async function navigate(route, replace = false) {
   if (active && route !== "open/" + active) {
     if (sending) await sending;
@@ -1615,7 +1655,6 @@ async function navigate(route, replace = false) {
       "#" + route,
     );
   const nextHome = await api("home");
-  if (home?.email !== nextHome.email) sessionKey = "";
   home = nextHome;
   const [where, id] = route.split("/");
   view = where in links ? where : "overview";
@@ -1732,9 +1771,9 @@ async function action(act) {
     return;
   }
   if (key === "clearKey") {
-    sessionKey = "";
+    await updateGeminiKey({ remove: true });
     render();
-    return toast("Session key cleared");
+    return toast("Gemini key removed from your account");
   }
   if (key === "removePic") {
     pendingPicture = "";
@@ -1746,7 +1785,6 @@ async function action(act) {
   if (key === "reload") return location.reload();
   if (key === "menu") return $("aside").classList.toggle("show");
   if (key === "logout") {
-    sessionKey = "";
     await api("logout", {});
     for (const k of Object.keys(localStorage))
       if (k.startsWith("orbit:" + home.email + ":")) localStorage.removeItem(k);
@@ -1935,10 +1973,10 @@ async function submit(form) {
     );
   }
   if (form.id === "keySettings") {
-    sessionKey = validateGeminiKey(data.apiKey);
+    await updateGeminiKey({ apiKey: validateGeminiKey(data.apiKey) });
     form.reset();
     render();
-    return toast("Session key added");
+    return toast("Gemini key saved to your account");
   }
   if (form.id === "rankEntry") {
     const ranks = Array.from({ length: 4 }, (_, i) =>
@@ -1961,30 +1999,48 @@ async function submit(form) {
     return candidate(d);
   }
   if (form.id === "ai") {
-    data.apiKey = sessionKey || validateGeminiKey(data.apiKey);
-    form.reset();
-    if (cache.mode === "balance")
-      return candidate(
-        await api("balance", { ...data, draft: cache.data.draft }),
-      );
-    if (cache.mode === "history") {
+    const current = cache;
+    const isOpen = () => box.open && current === cache && box.contains(form);
+    if ("apiKey" in data) {
+      data.apiKey = validateGeminiKey(data.apiKey);
+      if (data.remember) {
+        await updateGeminiKey({ apiKey: data.apiKey });
+        if (!isOpen()) return;
+        delete data.apiKey;
+        delete data.remember;
+        form.querySelector(".keyChoice").innerHTML =
+          "<p>Using your saved Gemini key.</p>";
+      }
+    }
+    if (current.mode === "balance") {
+      const selection = await api("balance", {
+        ...data,
+        draft: current.data.draft,
+      });
+      if (isOpen()) candidate(selection);
+      return;
+    }
+    if (current.mode === "history") {
       const result = await api("analysis/" + exam, {
         ...data,
-        confirm: cache.data.payload,
+        confirm: current.data.payload,
       });
+      if (!isOpen()) return;
       (home.prefs.advice ??= {})[exam] = result.coach;
       box.close();
       render();
-      $(".aiText").scrollIntoView({ block: "center" });
+      $(".coachCard").scrollIntoView({ block: "start" });
       return;
     }
     const d = await api("coach/" + report.id, {
       ...data,
-      confirm: cache.data.payload,
+      confirm: current.data.payload,
     });
+    if (!isOpen()) return;
     report.coach = d.coach;
     box.close();
     reviewPage(report);
+    $(".coachCard").scrollIntoView({ block: "start" });
   }
 }
 async function handle(el, fn) {
@@ -2017,7 +2073,14 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("submit", (e) => {
   e.preventDefault();
-  handle(e.submitter, () => submit(e.target));
+  const button = e.submitter;
+  const ai = button && e.target.id === "ai";
+  if (ai)
+    button.textContent =
+      cache.mode === "balance" ? "Selecting questions…" : "Analyzing results…";
+  handle(button, () => submit(e.target)).finally(() => {
+    if (ai) button.textContent = "Send to Gemini";
+  });
 });
 document.addEventListener("change", (e) =>
   handle(null, async () => {

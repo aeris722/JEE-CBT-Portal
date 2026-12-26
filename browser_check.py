@@ -1,5 +1,6 @@
 """Exercise the real UI on a separate, short-lived database."""
 
+import json
 import secrets
 import shutil
 import sqlite3
@@ -12,6 +13,40 @@ from werkzeug.security import generate_password_hash
 from werkzeug.serving import WSGIRequestHandler, make_server
 
 import app as web
+
+
+def simulated_gemini(url, **kwargs):
+    assert url == web.GEMINI_URL
+    assert kwargs["headers"]["x-goog-api-key"] == "AQ." + "x" * 40
+    payload = json.loads(kwargs["json"]["contents"][0]["parts"][0]["text"])
+    assert payload["evidence"]["F1"]
+    reply = {
+        "headline": "Check the latest result",
+        "findings": [
+            {
+                "evidence": "F1",
+                "interpretation": "Compare with the previous score. <b>Test</b>",
+            }
+        ],
+        "experiment": "Try a matching timed set.",
+        "measure": "Compare the marks lost to penalties.",
+    }
+    response = web.requests.Response()
+    response.status_code = 200
+    response._content = json.dumps(
+        {
+            "candidates": [
+                {
+                    "finishReason": "STOP",
+                    "content": {"parts": [{"text": json.dumps(reply)}]},
+                }
+            ]
+        }
+    ).encode()
+    return response
+
+
+web.requests.post = simulated_gemini
 
 
 class Quiet(WSGIRequestHandler):
@@ -92,12 +127,24 @@ with tempfile.TemporaryDirectory(dir=dest) as td, sync_playwright() as pw:
         expect(pg.locator("#geminiKey")).to_have_attribute("type", "text")
         do("revealKey")
         expect(pg.locator("#geminiKey")).to_have_attribute("type", "password")
-        click("Use for this session")
+        click("Save key")
         pg.wait_for_selector('[data-do="clearKey"]')
+        pg.reload()
+        expect(pg.locator(".keyState")).to_have_text("Key saved")
         assert pg.evaluate("""() => ![JSON.stringify(localStorage), JSON.stringify(sessionStorage), document.body.innerHTML]
           .some(s => s.includes("AQ." + "x".repeat(40)))""")
         shot("settings")
+        do("analytics")
+        do("historyAI")
+        expect(pg.locator("#ai input[name=apiKey]")).to_have_count(0)
+        click("Send to Gemini")
+        expect(pg.locator(".coachFindings")).to_contain_text("<b>Test</b>")
+        expect(pg.locator(".coachFindings b")).to_have_count(0)
+        pg.reload()
+        expect(pg.locator(".coachNext")).to_contain_text("matching timed set")
+        do("settings")
         do("clearKey")
+        expect(pg.locator(".keyState")).to_have_text("Optional")
         pg.fill("#invite [name=email]", "guest123@gmail.com")
         click("Create invitation")
         invite = pg.locator("#inviteCode").input_value()
@@ -175,9 +222,15 @@ with tempfile.TemporaryDirectory(dir=dest) as td, sync_playwright() as pw:
             do("close")
             do("coach")
             pg.wait_for_selector("#ai")
-            pg.fill("#ai input", "invalid")
+            pg.fill("#ai [name=apiKey]", "invalid")
             click("Send to Gemini")
             expect(pg.locator("dialog [role=status]")).to_contain_text("valid Gemini")
+            pg.fill("#ai [name=apiKey]", "AQ." + "x" * 40)
+            pg.uncheck("#ai [name=remember]")
+            click("Send to Gemini")
+            expect(pg.locator(".coachNext")).to_contain_text("matching timed set")
+            do("coach")
+            expect(pg.locator("#ai [name=apiKey]")).to_have_value("")
             do("close")
             do("retake")
             start()

@@ -295,6 +295,104 @@ def test_provider_boundary(clients, monkeypatch):
     assert post(c, "balance", draft=config["draft"]).status_code == 400
 
 
+def test_coaching_evidence():
+    import json
+
+    import coaching
+
+    history = {}
+    coaching.trend(history, "Advanced", [100 * 90 / 180, 100 * 153 / 204])
+    assert "+25.0 percentage points" in history["F1"]["detail"]
+    bank = {
+        name: {"subject": "Physics", "points": 4, "kind": "single"}
+        for name in ("a", "b", "c")
+    }
+    report = {
+        "score": -1,
+        "maximum": 8,
+        "rows": [
+            {"id": "a", "status": "ungraded", "marks": 0},
+            {
+                "id": "b",
+                "status": "wrong",
+                "seconds": 112,
+                "marks": -1,
+                "orders": [1, 2],
+                "delta": -5,
+            },
+            {
+                "id": "c",
+                "status": "blank",
+                "seconds": 0,
+                "marks": 0,
+                "orders": [],
+                "delta": 0,
+            },
+        ],
+    }
+    facts = coaching.attempt_facts({"report": report, "paper": None}, bank, None, [])
+    assert "1 wrong" in facts["F2"]["detail"] and "1 blank" in facts["F2"]["detail"]
+    assert "-5 marks net" in facts["F4"]["detail"]
+    reply = json.dumps(
+        {
+            "headline": "Review changes",
+            "findings": [
+                {"evidence": "F5", "interpretation": "Check your first answer."}
+            ],
+            "experiment": "Rework the flagged question.",
+            "measure": "Track net marks.",
+        }
+    )
+    finding = coaching.parse(reply, facts)["findings"][0]
+    assert finding["question"] == 2 and "112s" in finding["detail"]
+
+
+def test_account_keys(clients, monkeypatch):
+    import secrets
+
+    owner, guest = clients
+    path = "gemini-key"
+    account = "a@example.org"
+    key, replacement = ("AQ." + secrets.token_urlsafe() for _ in range(2))
+    assert post(guest, path, account=account, apiKey=key).status_code == 409
+    assert post(owner, path, account=account, apiKey=key).json == {"hasGeminiKey": True}
+    assert not guest.get("/api/home").json["hasGeminiKey"]
+    assert post(owner, path, account=account, apiKey="invalid").status_code == 400
+    assert post(owner, "logout").status_code == 200
+    fresh = web.app.test_client()
+    assert post(fresh, "login", email=account, password="test-only").status_code == 200
+    data = fresh.get("/api/home").json
+    assert data["hasGeminiKey"] and key not in str(data)
+    with sqlite3.connect(web.DB) as db:
+        stored = db.execute(
+            "SELECT encrypted FROM gemini_keys WHERE email=?", (account,)
+        ).fetchone()[0]
+        assert key.encode() not in stored
+        db.execute("INSERT INTO gemini_keys VALUES(?,?)", ("b@example.org", stored))
+    sent = []
+
+    def provider(*args, **kwargs):
+        sent.append(kwargs["headers"]["x-goog-api-key"])
+        raise web.requests.Timeout()
+
+    monkeypatch.setattr(web.requests, "post", provider)
+    payload = post(fresh, "analysis/Main").json
+    assert post(fresh, "analysis/Main", confirm=payload).status_code == 502
+    assert post(fresh, path, account=account, apiKey=replacement).status_code == 200
+    assert post(fresh, "analysis/Main", confirm=payload).status_code == 502
+    assert post(fresh, path, account=account, remove=True).json == {
+        "hasGeminiKey": False
+    }
+    assert post(fresh, "analysis/Main", confirm=payload).status_code == 400
+    assert (
+        post(
+            guest, "analysis/Main", confirm=post(guest, "analysis/Main").json
+        ).status_code
+        == 400
+    )
+    assert sent == [key, replacement]
+
+
 def test_gemini_only(clients, monkeypatch):
     import json
     import secrets
@@ -303,7 +401,15 @@ def test_gemini_only(clients, monkeypatch):
     path = "analysis/Main"
     payload = post(owner, path).json
     calls = []
-    result = {"status": 200, "finish": "STOP"}
+    analysis = {
+        "headline": "Check the recent shift",
+        "findings": [
+            {"evidence": "F1", "interpretation": "Compare with prior papers."}
+        ],
+        "experiment": "Retake the same paper.",
+        "measure": "Compare marks under the same conditions.",
+    }
+    result = {"status": 200, "finish": "STOP", "reply": json.dumps(analysis)}
     key = "AQ." + secrets.token_urlsafe()
 
     class Response:
@@ -341,9 +447,14 @@ def test_gemini_only(clients, monkeypatch):
     for invalid in ["", None, {}, "sk-" + secrets.token_urlsafe(), "AQ.bad", "AIza123"]:
         assert post(owner, path, apiKey=invalid, confirm=payload).status_code == 400
     assert not calls
-    assert post(owner, path, apiKey=key, confirm=payload).json == {
-        "coach": "Study plan"
-    }
+    advice = post(owner, path, apiKey=key, confirm=payload).json["coach"]
+    assert advice["findings"][0]["detail"] == payload["evidence"]["F1"]["detail"]
+    assert calls[0]["generationConfig"]["responseSchema"]["type"] == "OBJECT"
+    assert "7-day" not in calls[0]["systemInstruction"]["parts"][0]["text"]
+    for bad in ["Day 1: Practice", json.dumps(analysis).replace("F1", "F999")]:
+        result["reply"] = bad
+        assert post(owner, path, apiKey=key, confirm=payload).status_code == 502
+    assert owner.get("/api/home").json["prefs"]["advice"]["Main"] == advice
     assert json.loads(calls[0]["contents"][0]["parts"][0]["text"]) == payload
     assert key not in str(owner.get("/api/home").json)
     for code, expected in [(403, 400), (429, 429), (500, 502)]:
@@ -373,7 +484,11 @@ def test_gemini_only(clients, monkeypatch):
     result["reply"] = json.dumps(picks + [picks[0]])
     assert post(owner, "balance", apiKey=key, draft=draft["draft"]).status_code == 502
     result["reply"] = json.dumps(picks)
-    assert post(owner, "balance", apiKey=key, draft=draft["draft"]).status_code == 200
+    assert (
+        post(owner, "gemini-key", account="a@example.org", apiKey=key).status_code
+        == 200
+    )
+    assert post(owner, "balance", draft=draft["draft"]).status_code == 200
     assert calls[-1]["generationConfig"]["responseMimeType"] == "application/json"
 
 
