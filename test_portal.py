@@ -47,6 +47,51 @@ def state(a, answers):
     }
 
 
+def test_clear_practice_only(clients):
+    owner, other = clients
+    owner_test = begin(owner, web.PAPERS[0], "Physics")
+    peer_test = begin(other, web.PAPERS[0], "Physics")
+    original = owner.get("/api/home").json
+    args = {
+        "email": original["email"],
+        "password": "test-only",
+        "attemptIds": [owner_test["id"]],
+    }
+
+    def clear(**changes):
+        return post(owner, "clear-practice", **(args | changes))
+
+    assert (
+        post(
+            other,
+            "clear-practice",
+            email="b@example.org",
+            password="test-only",
+            attemptIds=[peer_test["id"]],
+        ).status_code
+        == 403
+    )
+    assert clear().status_code == 409
+    assert (
+        post(
+            owner,
+            "attempt/" + owner_test["id"],
+            revision=0,
+            submit=True,
+            state=state(owner_test, {}),
+        ).status_code
+        == 200
+    )
+    assert clear(password="bad").status_code == 403
+    assert clear(email="b@example.org").status_code == 403
+    assert clear(attemptIds=[]).status_code == 409
+    assert clear().json == {"removed": 1}
+    result = owner.get("/api/home").json
+    assert not result["attempts"] and result["history"] == original["history"]
+    assert result["prefs"] == original["prefs"]
+    assert other.get("/api/attempt/" + peer_test["id"]).status_code == 200
+
+
 def test_private_learner_report(clients):
     owner, learner = clients
     before = owner.get("/api/home").json["history"]

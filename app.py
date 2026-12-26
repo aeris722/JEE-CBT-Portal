@@ -496,6 +496,31 @@ def logout():
     return r
 
 
+@app.post("/api/clear-practice")
+def clear_practice():
+    # Reauthenticate the signed-in account and reject stale reset requests.
+    if not g.owner or required_text("email").lower() != g.email:
+        abort(403)
+    throttle_auth()
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute(
+            "SELECT password FROM users WHERE email=?", (g.email,)
+        ).fetchone()
+        if not row or not check_password_hash(row[0], required_text("password")):
+            abort(403)
+        c.execute("DELETE FROM failures WHERE rowid=?", (g.auth_attempt,))
+        attempts_to_clear = c.execute(
+            "SELECT id,data FROM attempts WHERE email=?", (g.email,)
+        ).fetchall()
+        if sorted(r["id"] for r in attempts_to_clear) != request.json.get("attemptIds"):
+            abort(409, "Your attempts have changed. Refresh and check them again.")
+        if any(not json.loads(r["data"]).get("finish") for r in attempts_to_clear):
+            abort(409, "Finish your current test before clearing practice.")
+        c.execute("DELETE FROM attempts WHERE email=?", (g.email,))
+    return {"removed": len(attempts_to_clear)}
+
+
 def prefs():
     row = db().execute("SELECT data FROM prefs WHERE email=?", (g.email,)).fetchone()
     return json.loads(row[0]) if row else {"status": {}, "saved": [], "notes": {}}
