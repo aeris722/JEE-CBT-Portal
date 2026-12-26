@@ -1,3 +1,4 @@
+import base64
 import sqlite3
 
 import pytest
@@ -44,6 +45,61 @@ def state(a, answers):
         "review": a["ids"][:1],
         "visits": [],
     }
+
+
+def test_private_learner_report(clients):
+    owner, learner = clients
+    before = owner.get("/api/home").json["history"]
+    p = web.PAPERS[0]
+    result = {
+        "score": 30,
+        "maximum": p["maximum"],
+        "subjects": [8, 9, 13],
+        "rank": 10,
+        "air": 10,
+        "percentile": 80.2,
+        "kind": p["name"].split()[0],
+    }
+    pdf = b"%PDF-1.4\n% sample\n%%EOF"
+    data = {
+        "email": "b@example.org",
+        "history": {p["id"]: result},
+        "pdf": base64.b64encode(pdf).decode(),
+    }
+    assert post(learner, "learner-report", **data).status_code == 403
+    for address in ["a@example.org", "missing@example.org"]:
+        assert (
+            post(owner, "learner-report", **(data | {"email": address})).status_code
+            == 404
+        )
+    result["score"] += 1
+    assert post(owner, "learner-report", **data).status_code == 400
+    result["score"] -= 1
+    assert post(owner, "learner-report", **data).json["papers"] == 1
+    assert post(owner, "learner-report", **data).status_code == 200
+    changed = {p["id"]: dict(result, rank=11)}
+    assert (
+        post(owner, "learner-report", **(data | {"history": changed})).status_code
+        == 409
+    )
+    dashboard = learner.get("/api/home").json
+    assert dashboard["hasReport"] and dashboard["history"] == data["history"]
+    assert dashboard["profile"][p["exam"]]["subjects"]["Physics"]["model"]["n"] == 1
+    assert learner.get("/api/my-report.pdf").data == pdf
+    assert owner.get("/api/home").json["history"] == before
+    assert owner.get("/api/my-report.pdf").status_code == 404
+    other = web.app.test_client()
+    assert other.get("/api/my-report.pdf").status_code == 401
+    with sqlite3.connect(web.DB) as conn:
+        conn.execute(
+            "INSERT INTO users VALUES(?,?,0)",
+            ("c@example.org", generate_password_hash("other")),
+        )
+    assert (
+        post(other, "login", email="c@example.org", password="other").status_code == 200
+    )
+    assert not other.get("/api/home").json["history"]
+    assert other.get("/api/my-report.pdf?email=b@example.org").status_code == 404
 
 
 def test_all_papers(clients):

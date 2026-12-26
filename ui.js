@@ -642,7 +642,10 @@ function overview(detail = false) {
             " papers · " +
             date(rows[0].date) +
             " – " +
-            date(last.date, true)
+            date(last.date, true) +
+            (home.hasReport
+              ? ' · <a class="accent" href="/api/my-report.pdf" download>Download report card (PDF)</a>'
+              : "")
         : "Your full-length practice results",
       switcher(),
     ) +

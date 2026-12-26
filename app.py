@@ -98,6 +98,10 @@ def init():
         CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,email TEXT,data TEXT);
         CREATE INDEX IF NOT EXISTS account ON attempts(email);
         CREATE TABLE IF NOT EXISTS prefs(email TEXT PRIMARY KEY,data TEXT);
+        CREATE TABLE IF NOT EXISTS learner_reports(
+            email TEXT PRIMARY KEY REFERENCES users(email),
+            results TEXT NOT NULL, pdf BLOB NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS failures(ip TEXT,at INTEGER);
         CREATE TABLE IF NOT EXISTS invitations(email TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS suspended(email TEXT PRIMARY KEY);
@@ -532,7 +536,7 @@ def preferences():
                 p["picture"] = avatar(body["picture"])
         elif id in INDEX and "ranks" in body:
             ranks = body["ranks"]
-            if not g.owner:
+            if not history():
                 abort(403)
             if (
                 not isinstance(ranks, list)
@@ -562,8 +566,103 @@ def preferences():
     return p
 
 
+def validate_results(results):
+    if (
+        not isinstance(results, dict)
+        or not results
+        or not results.keys() <= INDEX.keys()
+    ):
+        abort(400, "Check the paper IDs in the report.")
+    fields = {"score", "maximum", "subjects", "rank", "air", "percentile", "kind"}
+    for pid, row in results.items():
+        if not isinstance(row, dict) or row.keys() != fields:
+            abort(400)
+        paper = INDEX[pid]
+        marks = row["subjects"]
+        maximum = paper["maximum"]
+        if (
+            type(row["maximum"]) is not int
+            or row["maximum"] != maximum
+            or row["kind"] != paper["name"].split()[0]
+            or not isinstance(marks, list)
+            or len(marks) != 3
+            or any(type(v) is not int or abs(v) * 3 > maximum for v in marks)
+            or type(row["score"]) is not int
+            or sum(marks) != row["score"]
+            or type(row["percentile"]) not in (float, int)
+            or not 0 <= row["percentile"] <= 100
+            or any(
+                v is not None and (type(v) is not int or not 1 <= v <= 10_000_000)
+                for v in (row["rank"], row["air"])
+            )
+        ):
+            abort(400, "Check the marks and ranks against the paper.")
+
+
+@app.post("/api/learner-report")
+def add_learner_report():
+    if not g.owner:
+        abort(403)
+    email = required_text("email").lower()
+    results = request.json["history"]
+    validate_results(results)
+    pdf = base64.b64decode(request.json["pdf"], validate=True)
+    if not pdf.startswith(b"%PDF-") or not pdf.rstrip().endswith(b"%%EOF"):
+        abort(400, "Expected a PDF report.")
+    encoded = json.dumps(results, sort_keys=True, separators=(",", ":"))
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute(
+            "SELECT 1 FROM users WHERE email=? AND owner=0", (email,)
+        ).fetchone():
+            abort(404)
+        c.execute(
+            "INSERT INTO learner_reports(email,results,pdf) VALUES(?,?,?) ON CONFLICT(email) DO NOTHING",
+            (email, encoded, pdf),
+        )
+        saved = c.execute(
+            "SELECT results,pdf FROM learner_reports WHERE email=?", (email,)
+        ).fetchone()
+        if saved["results"] != encoded or saved["pdf"] != pdf:
+            abort(409, "This account already has a different report.")
+    return {
+        "email": email,
+        "papers": len(results),
+        "sha256": hashlib.sha256(saved["pdf"]).hexdigest(),
+    }
+
+
+@app.get("/api/my-report.pdf")
+def my_report():
+    row = (
+        db()
+        .execute("SELECT pdf FROM learner_reports WHERE email=?", (g.email,))
+        .fetchone()
+    )
+    if row is None:
+        abort(404)
+    return send_file(
+        BytesIO(row["pdf"]),
+        mimetype="application/pdf",
+        download_name="Performance-report.pdf",
+        as_attachment=True,
+    )
+
+
 def history():
-    return read("history") if g.owner else {}
+    if "results" not in g:
+        if g.owner:
+            g.results = read("history")
+        else:
+            row = (
+                db()
+                .execute(
+                    "SELECT results FROM learner_reports WHERE email=?", (g.email,)
+                )
+                .fetchone()
+            )
+            g.results = json.loads(row["results"]) if row else {}
+    return g.results
 
 
 def put(a):
@@ -648,6 +747,7 @@ def home():
         **({"members": members()} if g.owner else {}),
         "prefs": pref,
         "history": h,
+        "hasReport": not g.owner and bool(h),
         "attempts": list(map(short, aa)),
         "mistakes": [
             dict(r, **queue.get(r["id"], {}))
