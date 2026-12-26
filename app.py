@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import time
 from io import BytesIO
 from pathlib import Path
@@ -628,6 +629,40 @@ def validate_results(results):
             )
         ):
             abort(400, "Check the marks and ranks against the paper.")
+
+
+def fill_owner_ranks(results):
+    """Accept late ranks only when all previously published fields agree."""
+    validate_results(results)
+    current = read("history")
+    updated = 0
+    for pid, row in results.items():
+        if pid not in current:
+            abort(409, "No original score for this paper.")
+        original = current[pid]
+        changed = {k for k in row if original[k] != row[k]}
+        if not changed <= {"rank", "air"} or any(
+            original[k] is not None for k in changed
+        ):
+            abort(409, "The new report conflicts with a published result.")
+        if changed:
+            current[pid] = row
+            updated += 1
+    if updated:
+        with tempfile.TemporaryDirectory(dir=DATA) as folder:
+            new = Path(folder) / "history.json"
+            new.write_text(json.dumps(current))
+            new.replace(DATA / "history.json")
+    return updated
+
+
+@app.post("/api/owner-ranks")
+def owner_ranks():
+    if not g.owner or required_text("email").lower() != g.email:
+        abort(403)
+    with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        return {"updated": fill_owner_ranks(request.json["history"])}
 
 
 @app.post("/api/learner-report")

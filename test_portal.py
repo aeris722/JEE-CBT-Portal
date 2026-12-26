@@ -92,6 +92,36 @@ def test_clear_practice_only(clients):
     assert other.get("/api/attempt/" + peer_test["id"]).status_code == 200
 
 
+def test_late_ranks(clients, tmp_path, monkeypatch):
+    import json
+
+    owner, other = clients
+    initial = owner.get("/api/home").json["history"]
+    first, second = list(initial)[:2]
+    for pid in (first, second):
+        initial[pid].update(rank=None, air=None)
+    monkeypatch.setattr(web, "DATA", tmp_path)
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps(initial))
+    rows = {pid: initial[pid] | {"rank": 12, "air": 15} for pid in (first, second)}
+    args = {"email": "a@example.org", "history": rows}
+    assert post(other, "owner-ranks", **args).status_code == 403
+    assert (
+        post(owner, "owner-ranks", **(args | {"email": "b@example.org"})).status_code
+        == 403
+    )
+    rows[second]["percentile"] = 1.25
+    assert post(owner, "owner-ranks", **args).status_code == 409
+    assert json.loads(path.read_text()) == initial
+    rows[second]["percentile"] = initial[second]["percentile"]
+    assert post(owner, "owner-ranks", **args).json == {"updated": 2}
+    assert post(owner, "owner-ranks", **args).json == {"updated": 0}
+    assert owner.get("/api/home").json["history"] == initial | rows
+    assert not other.get("/api/home").json["history"]
+    rows[first]["air"] = 17
+    assert post(owner, "owner-ranks", **args).status_code == 409
+
+
 def test_private_learner_report(clients):
     owner, learner = clients
     before = owner.get("/api/home").json["history"]
